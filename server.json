@@ -21,7 +21,7 @@
       "environmentVariables": [
         {
           "name": "JDL_API_KEY",
-          "description": "Optional JobDataLake API key for unlimited access. Without it, 500 free calls/day are included. Get one at https://www.jobdatalake.com/register",
+          "description": "Optional JobDataLake API key; calls are billed to your account's credits. Without it, 500 free calls/day are shared. Get one at https://www.jobdatalake.com/register",
           "isRequired": false,
           "isSecret": true
         }

@@ -41,8 +41,8 @@ export function formatSalary(min: number | undefined, max: number | undefined): 
 // read "...free calls remaining todayFound 224,511 jobs (showing 1)".
 function mcpWarning(isFreeMode: boolean, remaining?: number): string {
   if (!isFreeMode || remaining === undefined) return '';
-  if (remaining <= 0) return '⚠️ Daily free limit reached. Get unlimited access with your own API key at jobdatalake.com\n\n';
-  if (remaining <= 50) return `⚠️ ${remaining}/500 free calls remaining today. Get unlimited access at jobdatalake.com\n\n`;
+  if (remaining <= 0) return '⚠️ Daily free limit reached. Sign up free at jobdatalake.com for your own API key (1,000 credits included)\n\n';
+  if (remaining <= 50) return `⚠️ ${remaining}/500 free calls remaining today. Sign up free at jobdatalake.com for your own API key\n\n`;
   return `📊 ${remaining}/500 free calls remaining today\n\n`;
 }
 

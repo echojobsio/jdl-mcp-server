@@ -2,7 +2,7 @@
 
 Search **1,000,000+ enriched job listings** from 20,000+ companies directly from Claude, Cursor, Windsurf, or any MCP-compatible AI tool.
 
-**Free to use — no signup required.** 500 calls/day included.
+**Free to start.** The npm package needs no signup (500 calls/day). The hosted connector at `https://mcp.jobdatalake.com/` asks you to sign in with a free JobDataLake account (Google or email; 1,000 credits on sign-up).
 
 ## Quick Start
 
@@ -27,7 +27,11 @@ That's it. No API key needed. Then ask:
 
 > "Jobs at Anthropic paying over $200k"
 
-### Want unlimited access?
+### Hosted connector (Claude, ChatGPT)
+
+Add `https://mcp.jobdatalake.com/` as a custom connector. The first call opens a JobDataLake sign-in; calls are then billed to your account's credits.
+
+### Use your own API key
 
 Sign up at [jobdatalake.com](https://www.jobdatalake.com) for your own API key, then add it:
 
@@ -78,7 +82,9 @@ Find jobs similar to a given listing using AI vector similarity. Available for r
 
 ## Pricing
 
-**Free tier (no signup):** 500 calls/day, resets daily.
+**npm package without a key:** 500 calls/day, resets daily.
+
+**Hosted connector:** sign in; calls use your account's credits.
 
 **With your own API key:**
 - Free: 1,000 credits on signup
