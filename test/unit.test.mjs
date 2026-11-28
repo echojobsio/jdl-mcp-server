@@ -71,3 +71,45 @@ test('CONTINENT_MAP aliases stay in sync with their canonical entry', () => {
   assert.equal(CONTINENT_MAP['latam'], CONTINENT_MAP['latin america']);
   assert.equal(CONTINENT_MAP['nordics'], CONTINENT_MAP['scandinavia']);
 });
+
+// --- auth helpers (src/auth.ts) -------------------------------------------
+import { IntrospectionCache, normaliseResource, parseAuthMode } from '../dist/auth.js';
+
+test('IntrospectionCache evicts least-recently-used beyond its bound', () => {
+  const c = new IntrospectionCache(2, 60_000);
+  const e = { apiKey: 'jdl_x', aud: ['a'], expMs: Date.now() + 3_600_000 };
+  c.set('a', e); c.set('b', e);
+  c.get('a');            // a is now most recent
+  c.set('c', e);         // evicts b
+  assert.equal(c.size, 2);
+  assert.ok(c.get('a') && c.get('c'));
+  assert.equal(c.get('b'), undefined);
+});
+
+test('IntrospectionCache holds an entry for min(60 s, token exp)', () => {
+  const now = 1_000_000;
+  const c = new IntrospectionCache(10, 60_000);
+  c.set('short', { apiKey: 'jdl_x', aud: [], expMs: now + 5_000 }, now);
+  c.set('long', { apiKey: 'jdl_x', aud: [], expMs: now + 3_600_000 }, now);
+  c.set('dead', { apiKey: 'jdl_x', aud: [], expMs: now - 1 }, now);
+  assert.ok(c.get('short', now + 4_999));
+  assert.equal(c.get('short', now + 5_000), undefined);
+  assert.ok(c.get('long', now + 59_999));
+  assert.equal(c.get('long', now + 60_000), undefined);
+  assert.equal(c.get('dead', now), undefined, 'an already-expired token is never cached');
+});
+
+test('normaliseResource strips exactly one trailing slash', () => {
+  assert.equal(normaliseResource('https://mcp.jobdatalake.com/'), 'https://mcp.jobdatalake.com');
+  assert.equal(normaliseResource('https://mcp.jobdatalake.com/mcp'), 'https://mcp.jobdatalake.com/mcp');
+  assert.equal(normaliseResource('https://x//'), 'https://x/');
+});
+
+test('parseAuthMode defaults to off and fails closed on unknown values', () => {
+  assert.equal(parseAuthMode(undefined).mode, 'off');
+  assert.equal(parseAuthMode(' Required ').mode, 'required');
+  assert.equal(parseAuthMode('test').mode, 'test');
+  const bad = parseAuthMode('on');
+  assert.equal(bad.mode, 'required');
+  assert.ok(bad.warning);
+});

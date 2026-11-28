@@ -1,7 +1,7 @@
 {
   "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
   "name": "io.github.echojobsio/jdl-mcp-server",
-  "description": "Search 1M+ enriched job listings from 20,000+ companies. Free, no signup required.",
+  "description": "Search 1M+ enriched job listings from 20,000+ companies. Hosted server uses JobDataLake sign-in.",
   "title": "JobDataLake",
   "websiteUrl": "https://www.jobdatalake.com",
   "repository": {
@@ -30,8 +30,8 @@
   ],
   "remotes": [
     {
-      "type": "sse",
-      "url": "https://mcp.jobdatalake.com/sse"
+      "type": "streamable-http",
+      "url": "https://mcp.jobdatalake.com/"
     }
   ]
 }

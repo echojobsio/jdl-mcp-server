@@ -57,7 +57,9 @@ const INIT = {
 
 before(async () => {
   server = spawn('node', ['dist/http.js'], {
-    env: { ...process.env, PORT: String(PORT) },
+    // AUTH_MODE pinned to off: this suite is the "today's behaviour" baseline.
+    // The gated modes are covered by test/auth.test.mjs against local fakes.
+    env: { ...process.env, PORT: String(PORT), AUTH_MODE: 'off' },
     stdio: 'ignore',
   });
   for (let i = 0; i < 100; i++) {
@@ -92,21 +94,14 @@ test('MCP endpoint is served at /mcp (ChatGPT / newer clients)', async () => {
   assert.equal(r.json?.result?.serverInfo?.name, 'jobdatalake');
 });
 
-test('legacy SSE endpoint /sse opens and advertises /messages', async () => {
-  const ac = new AbortController();
-  const res = await fetch(`${BASE}/sse`, { headers: { accept: 'text/event-stream' }, signal: ac.signal });
-  assert.equal(res.status, 200);
-  const reader = res.body.getReader();
-  const dec = new TextDecoder();
-  let buf = '';
-  for (let i = 0; i < 5 && !buf.includes('/messages?sessionId='); i++) {
-    const { value, done } = await reader.read();
-    if (done) break;
-    buf += dec.decode(value, { stream: true });
+// /sse and /messages were retired (2026-11-28); scripts still calling them get
+// a 410 that names the Streamable HTTP URL instead of a hanging stream.
+test('legacy /sse and /messages return 410 with a pointer to Streamable HTTP', async () => {
+  for (const [method, path] of [['GET', '/sse'], ['POST', '/messages']]) {
+    const r = await fetch(`${BASE}${path}`, { method, headers: { 'content-type': 'application/json' }, body: method === 'POST' ? '{}' : undefined });
+    assert.equal(r.status, 410, `${method} ${path} returned ${r.status}`);
+    assert.equal((await r.json()).url, 'https://mcp.jobdatalake.com/');
   }
-  ac.abort();
-  assert.match(buf, /event:\s*endpoint/);
-  assert.match(buf, /\/messages\?sessionId=/);
 });
 
 // Guard against accidental tool removal / registration breakage.
@@ -371,6 +366,10 @@ test('every tool declares a description, input schema, and annotations', async (
     for (const hint of ['openWorldHint', 'destructiveHint']) {
       assert.equal(typeof t.annotations[hint], 'boolean', `${t.name}: ${hint} must be set explicitly`);
     }
+    // Claude directory requires a title; ChatGPT reads securitySchemes to offer linking.
+    assert.ok(t.title?.length > 3, `${t.name}: title missing`);
+    assert.deepEqual(t._meta?.securitySchemes, [{ type: 'oauth2', scopes: ['jobs:read'] }],
+      `${t.name}: _meta.securitySchemes missing or wrong`);
   }
 });
 
@@ -617,9 +616,10 @@ test('/health reports request and memory state', async () => {
   assert.equal(r.status, 200);
   const body = await r.json();
   assert.equal(body.status, 'ok');
-  for (const field of ['inFlight', 'sseSessions', 'heapUsedMb', 'rssMb', 'uptimeSec']) {
+  for (const field of ['inFlight', 'authCacheEntries', 'heapUsedMb', 'rssMb', 'uptimeSec']) {
     assert.equal(typeof body[field], 'number', `/health missing numeric "${field}"`);
   }
+  assert.equal(body.authMode, 'off');
 });
 
 test('initialize issues no session id', async () => {
