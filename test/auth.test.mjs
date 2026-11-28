@@ -1,0 +1,390 @@
+// OAuth gate tests (src/auth.ts, src/http.ts) for every AUTH_MODE.
+//
+// Fully local: each built server is pointed at a fake JDL API and a fake
+// /oauth/introspect on 127.0.0.1, so these never touch production or spend
+// quota. The contract under test is the "MCP server" section of
+// jobdatalake/docs/2026-11-28-mcp-connector-oauth-plan.md (build contract).
+//
+// Run: npm test
+import { test, before, after } from 'node:test';
+import assert from 'node:assert/strict';
+import { spawn } from 'node:child_process';
+import http from 'node:http';
+import net from 'node:net';
+import { setTimeout as sleep } from 'node:timers/promises';
+import { MCP_FREE_KEY } from '../dist/server.js';
+
+const SECRET = 'test-introspect-secret';
+const PUB = 'https://mcp.jobdatalake.com';
+const PRM = `${PUB}/.well-known/oauth-protected-resource`;
+const CHALLENGE = (prm) => `Bearer resource_metadata="${prm}", scope="jobs:read"`;
+const INVALID = (prm) => `${CHALLENGE(prm)}, error="invalid_token"`;
+
+const nowSec = () => Math.floor(Date.now() / 1000);
+const TOKENS = {
+  jdlat_root: { aud: `${PUB}/`, api_key: 'jdl_user_root' },
+  jdlat_root_noslash: { aud: PUB, api_key: 'jdl_user_noslash' },
+  jdlat_mcp: { aud: `${PUB}/mcp`, api_key: 'jdl_user_mcp' },
+  jdlat_authtest: { aud: `${PUB}/auth-test`, api_key: 'jdl_user_authtest' },
+  jdlat_array_aud: { aud: ['https://elsewhere.example', `${PUB}/`], api_key: 'jdl_user_array' },
+  jdlat_expired: { aud: `${PUB}/`, api_key: 'jdl_user_expired', exp: () => nowSec() - 10 },
+};
+
+// --- fakes -------------------------------------------------------------------
+
+const introspectCalls = []; // { auth, token }
+const apiCalls = [];        // { path, key, authorization }
+
+function listen(srv) {
+  return new Promise((resolve) => srv.listen(0, '127.0.0.1', () => resolve(srv.address().port)));
+}
+
+const introspectServer = http.createServer((req, res) => {
+  let body = '';
+  req.on('data', (c) => { body += c; });
+  req.on('end', () => {
+    const token = new URLSearchParams(body).get('token');
+    introspectCalls.push({ auth: req.headers.authorization, token, ct: req.headers['content-type'] });
+    if (req.method !== 'POST' || req.url !== '/oauth/introspect') { res.writeHead(404).end(); return; }
+    if (req.headers.authorization !== `Bearer ${SECRET}`) { res.writeHead(401).end('{}'); return; }
+    const t = TOKENS[token];
+    res.setHeader('content-type', 'application/json');
+    if (!t) { res.end(JSON.stringify({ active: false })); return; }
+    res.end(JSON.stringify({
+      active: true, user_id: 'u1', client_id: 'https://claude.ai/oauth/client.json',
+      aud: t.aud, scope: 'jobs:read', exp: t.exp ? t.exp() : nowSec() + 3600, api_key: t.api_key,
+    }));
+  });
+});
+
+const apiServer = http.createServer((req, res) => {
+  const key = req.headers['x-api-key'];
+  apiCalls.push({ path: req.url, key, authorization: req.headers.authorization });
+  res.setHeader('content-type', 'application/json');
+  if (key === MCP_FREE_KEY) res.setHeader('X-MCP-Remaining', '499');
+  if (req.url.startsWith('/v1/jobs')) {
+    res.end(JSON.stringify({ found: 1, jobs: [{ title: 'Fake Engineer', company_name: 'Acme', job_handle: 'acme-fake-engineer-1' }] }));
+    return;
+  }
+  res.writeHead(404).end('{"error":"not found"}');
+});
+
+// --- servers under test ------------------------------------------------------
+
+async function freePort() {
+  const s = net.createServer();
+  const port = await listen(s);
+  await new Promise((r) => s.close(r));
+  return port;
+}
+
+const procs = [];
+async function startMcp(env) {
+  const port = await freePort();
+  const proc = spawn('node', ['dist/http.js'], {
+    env: {
+      PATH: process.env.PATH,
+      PORT: String(port),
+      JDL_API_KEY: '',
+      ...env,
+    },
+    stdio: ['ignore', 'ignore', 'pipe'],
+  });
+  let stderr = '';
+  proc.stderr.on('data', (c) => { stderr += c; });
+  procs.push(proc);
+  const base = `http://127.0.0.1:${port}`;
+  for (let i = 0; i < 100; i++) {
+    try { if ((await fetch(`${base}/health`)).ok) return { base, stderr: () => stderr }; } catch { /* starting */ }
+    await sleep(100);
+  }
+  throw new Error(`server (${JSON.stringify(env)}) did not start: ${stderr}`);
+}
+
+let OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET;
+
+before(async () => {
+  const introPort = await listen(introspectServer);
+  const apiPort = await listen(apiServer);
+  const common = {
+    JDL_API_BASE_URL: `http://127.0.0.1:${apiPort}`,
+    OAUTH_INTROSPECT_URL: `http://127.0.0.1:${introPort}/oauth/introspect`,
+    MCP_INTROSPECT_SECRET: SECRET,
+  };
+  const deadPort = await freePort();
+  [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET] = await Promise.all([
+    startMcp({ ...common, AUTH_MODE: 'off' }),
+    startMcp({ ...common, AUTH_MODE: 'test' }),
+    startMcp({ ...common, AUTH_MODE: 'required' }),
+    startMcp({ ...common, AUTH_MODE: 'required', MCP_INTROSPECT_SECRET: '' }),
+    startMcp({ ...common, AUTH_MODE: 'required', OAUTH_INTROSPECT_URL: `http://127.0.0.1:${deadPort}/oauth/introspect` }),
+    startMcp({ ...common, AUTH_MODE: 'required', MCP_INTROSPECT_SECRET: 'wrong-secret' }),
+  ]);
+});
+
+after(() => {
+  for (const p of procs) p.kill();
+  introspectServer.close();
+  apiServer.close();
+});
+
+// --- client helpers ----------------------------------------------------------
+
+const INIT = {
+  jsonrpc: '2.0', id: 1, method: 'initialize',
+  params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'auth-test', version: '1' } },
+};
+const LIST = { jsonrpc: '2.0', id: 2, method: 'tools/list', params: {} };
+const SEARCH = { jsonrpc: '2.0', id: 3, method: 'tools/call', params: { name: 'search_jobs', arguments: { query: 'engineer', per_page: 1 } } };
+
+async function rpc(base, path, payload, headers = {}) {
+  const res = await fetch(`${base}${path}`, {
+    method: 'POST',
+    headers: { 'content-type': 'application/json', accept: 'application/json, text/event-stream', ...headers },
+    body: JSON.stringify(payload),
+  });
+  const text = await res.text();
+  let json = null;
+  if ((res.headers.get('content-type') || '').includes('text/event-stream')) {
+    for (const line of text.split('\n')) {
+      if (line.startsWith('data:')) { try { json = JSON.parse(line.slice(5).trim()); break; } catch { /* next */ } }
+    }
+  } else if (text) {
+    try { json = JSON.parse(text); } catch { /* leave null */ }
+  }
+  return { status: res.status, www: res.headers.get('www-authenticate'), json };
+}
+
+const bearer = (t) => ({ authorization: `Bearer ${t}` });
+const lastApiKey = () => apiCalls.at(-1)?.key;
+const toolText = (r) => r.json?.result?.content?.[0]?.text ?? '';
+
+// --- AUTH_MODE=off: the pre-OAuth server, unchanged ---------------------------
+
+test('off: / and /mcp answer anonymous initialize, no challenge', async () => {
+  for (const path of ['/', '/mcp']) {
+    const r = await rpc(OFF.base, path, INIT);
+    assert.equal(r.status, 200, path);
+    assert.equal(r.json?.result?.serverInfo?.name, 'jobdatalake');
+    assert.equal(r.www, null);
+  }
+});
+
+test('off: tool calls use the free key and show the banner; credentials are ignored', async () => {
+  const before = introspectCalls.length;
+  const r = await rpc(OFF.base, '/', SEARCH, { ...bearer('jdlat_root'), 'x-api-key': 'jdl_own_key' });
+  assert.equal(r.status, 200);
+  assert.equal(lastApiKey(), MCP_FREE_KEY);
+  assert.match(toolText(r), /499\/500 free calls remaining today\n\nFound 1 jobs/);
+  assert.equal(introspectCalls.length, before, 'off mode must not introspect');
+});
+
+test('off: no protected-resource metadata and no /auth-test', async () => {
+  for (const p of ['', '/mcp', '/auth-test']) {
+    assert.equal((await fetch(`${OFF.base}/.well-known/oauth-protected-resource${p}`)).status, 404);
+  }
+  assert.equal((await rpc(OFF.base, '/auth-test', INIT)).status, 404);
+  assert.equal((await (await fetch(`${OFF.base}/health`)).json()).authMode, 'off');
+});
+
+// --- protected resource metadata ------------------------------------------------
+
+test('PRM bodies: one per MCP URL, resource equals that URL', async () => {
+  for (const [p, resource] of [['', `${PUB}/`], ['/mcp', `${PUB}/mcp`], ['/auth-test', `${PUB}/auth-test`]]) {
+    for (const srv of [TEST, REQ]) {
+      const r = await fetch(`${srv.base}/.well-known/oauth-protected-resource${p}`);
+      assert.equal(r.status, 200);
+      assert.deepEqual(await r.json(), {
+        resource,
+        authorization_servers: ['https://api.jobdatalake.com'],
+        scopes_supported: ['jobs:read'],
+        bearer_methods_supported: ['header'],
+        resource_name: 'JobDataLake',
+      });
+    }
+  }
+});
+
+// --- AUTH_MODE=test -----------------------------------------------------------
+
+test('test: / and /mcp stay anonymous', async () => {
+  for (const path of ['/', '/mcp']) {
+    const r = await rpc(TEST.base, path, SEARCH);
+    assert.equal(r.status, 200, path);
+    assert.equal(lastApiKey(), MCP_FREE_KEY);
+  }
+});
+
+test('test: /auth-test is gated with the exact challenge', async () => {
+  const r = await rpc(TEST.base, '/auth-test', INIT);
+  assert.equal(r.status, 401);
+  assert.equal(r.www, CHALLENGE(`${PRM}/auth-test`));
+  assert.equal(r.json?.jsonrpc, '2.0');
+  assert.equal(r.json?.id, 1);
+  assert.ok(r.json?.error?.message);
+});
+
+test('test: a token for /auth-test reaches the API with the user key', async () => {
+  const r = await rpc(TEST.base, '/auth-test', SEARCH, bearer('jdlat_authtest'));
+  assert.equal(r.status, 200);
+  assert.equal(lastApiKey(), 'jdl_user_authtest');
+  assert.match(toolText(r), /^Found 1 jobs/, 'no free banner for a signed-in user');
+});
+
+test('test: a token for / is rejected at /auth-test (audience)', async () => {
+  const r = await rpc(TEST.base, '/auth-test', INIT, bearer('jdlat_root'));
+  assert.equal(r.status, 401);
+  assert.equal(r.www, INVALID(`${PRM}/auth-test`));
+});
+
+// --- AUTH_MODE=required -------------------------------------------------------
+
+test('required: no credential -> 401 with the exact challenge per path', async () => {
+  for (const [path, prm] of [['/', PRM], ['/mcp', `${PRM}/mcp`]]) {
+    for (const payload of [INIT, LIST, SEARCH]) {
+      const r = await rpc(REQ.base, path, payload);
+      assert.equal(r.status, 401, `${path} ${payload.method}`);
+      assert.equal(r.www, CHALLENGE(prm));
+      assert.equal(r.json?.error?.code, -32001);
+    }
+  }
+  assert.equal((await rpc(REQ.base, '/auth-test', INIT)).status, 404, '/auth-test exists only in test mode');
+});
+
+test('required: case and trailing-slash variants cannot skip the gate', async () => {
+  for (const path of ['/MCP', '/mcp/', '/Mcp']) {
+    const r = await rpc(REQ.base, path, INIT);
+    assert.ok(r.status === 401 || r.status === 404, `${path} returned ${r.status}`);
+  }
+});
+
+test('required: valid token -> tool call reaches the API with the introspected key', async () => {
+  const beforeIntro = introspectCalls.length;
+  const r = await rpc(REQ.base, '/', SEARCH, bearer('jdlat_root'));
+  assert.equal(r.status, 200);
+  assert.equal(r.json?.result?.isError, undefined);
+  assert.match(toolText(r), /^Found 1 jobs/);
+  const call = apiCalls.at(-1);
+  assert.equal(call.key, 'jdl_user_root');
+  assert.equal(call.authorization, undefined, 'the access token must never be forwarded to the API');
+  const intro = introspectCalls.at(-1);
+  assert.equal(intro.auth, `Bearer ${SECRET}`);
+  assert.equal(intro.token, 'jdlat_root');
+  assert.equal(intro.ct, 'application/x-www-form-urlencoded');
+  assert.equal(introspectCalls.length, beforeIntro + 1);
+});
+
+test('required: introspection result is cached (keyed by token hash)', async () => {
+  await rpc(REQ.base, '/', SEARCH, bearer('jdlat_root'));
+  const n = introspectCalls.length;
+  for (let i = 0; i < 3; i++) {
+    const r = await rpc(REQ.base, '/', LIST, bearer('jdlat_root'));
+    assert.equal(r.status, 200);
+  }
+  assert.equal(introspectCalls.length, n, 'repeat calls within 60 s must hit the cache');
+});
+
+test('required: initialize instructions reflect the signed-in key, not the free tier', async () => {
+  const r = await rpc(REQ.base, '/', INIT, bearer('jdlat_root'));
+  const ins = r.json?.result?.instructions ?? '';
+  assert.match(ins, /billed to the signed-in JobDataLake account/);
+  assert.doesNotMatch(ins, /1,080,000|updated hourly|no signup/i);
+});
+
+test('required: /mcp accepts its own audience and rejects the root one', async () => {
+  assert.equal((await rpc(REQ.base, '/mcp', SEARCH, bearer('jdlat_mcp'))).status, 200);
+  assert.equal(lastApiKey(), 'jdl_user_mcp');
+  const wrong = await rpc(REQ.base, '/mcp', INIT, bearer('jdlat_root'));
+  assert.equal(wrong.status, 401);
+  assert.equal(wrong.www, INVALID(`${PRM}/mcp`));
+  const wrong2 = await rpc(REQ.base, '/', INIT, bearer('jdlat_mcp'));
+  assert.equal(wrong2.status, 401);
+  assert.equal(wrong2.www, INVALID(PRM));
+});
+
+test('required: audience comparison normalises one trailing slash and accepts an aud array', async () => {
+  assert.equal((await rpc(REQ.base, '/', SEARCH, bearer('jdlat_root_noslash'))).status, 200);
+  assert.equal(lastApiKey(), 'jdl_user_noslash');
+  assert.equal((await rpc(REQ.base, '/', SEARCH, bearer('jdlat_array_aud'))).status, 200);
+  assert.equal(lastApiKey(), 'jdl_user_array');
+});
+
+test('required: inactive, expired and malformed tokens -> 401 invalid_token', async () => {
+  for (const t of ['jdlat_unknown_or_revoked', 'jdlat_expired', 'not-a-jdl-token']) {
+    const r = await rpc(REQ.base, '/', INIT, bearer(t));
+    assert.equal(r.status, 401, t);
+    assert.equal(r.www, INVALID(PRM), t);
+  }
+  assert.ok(!introspectCalls.some((c) => c.token === 'not-a-jdl-token'), 'non-jdlat tokens are rejected without introspection');
+});
+
+test('required: X-API-Key with a user key is used directly, no introspection', async () => {
+  const n = introspectCalls.length;
+  const r = await rpc(REQ.base, '/mcp', SEARCH, { 'x-api-key': 'jdl_own_key' });
+  assert.equal(r.status, 200);
+  assert.equal(lastApiKey(), 'jdl_own_key');
+  assert.equal(introspectCalls.length, n);
+});
+
+test('required: the public free key and non-JDL keys are not credentials', async () => {
+  for (const k of [MCP_FREE_KEY, 'sk-something-else']) {
+    const r = await rpc(REQ.base, '/', INIT, { 'x-api-key': k });
+    assert.equal(r.status, 401);
+    assert.equal(r.www, INVALID(PRM));
+  }
+});
+
+test('required: tools/list carries title and _meta.securitySchemes', async () => {
+  const r = await rpc(REQ.base, '/', LIST, bearer('jdlat_root'));
+  const tools = r.json?.result?.tools ?? [];
+  assert.equal(tools.length, 5);
+  for (const t of tools) {
+    assert.ok(t.title, `${t.name}: no title`);
+    assert.deepEqual(t._meta?.securitySchemes, [{ type: 'oauth2', scopes: ['jobs:read'] }]);
+    assert.equal(t.annotations?.readOnlyHint, true);
+  }
+});
+
+test('required: /sse and /messages are 410', async () => {
+  assert.equal((await fetch(`${REQ.base}/sse`)).status, 410);
+  assert.equal((await fetch(`${REQ.base}/messages`, { method: 'POST' })).status, 410);
+});
+
+test('required: nothing held after requests; cache bounded', async () => {
+  for (let i = 0; i < 5; i++) {
+    await rpc(REQ.base, '/', LIST, bearer('jdlat_root'));
+    await rpc(REQ.base, '/', LIST);
+  }
+  await sleep(50);
+  const h = await (await fetch(`${REQ.base}/health`)).json();
+  assert.equal(h.authMode, 'required');
+  assert.equal(h.inFlight, 0);
+  assert.ok(h.authCacheEntries >= 1 && h.authCacheEntries <= 5000, `cache entries: ${h.authCacheEntries}`);
+});
+
+test('no token or key ever appears in server logs', async () => {
+  for (const srv of [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET]) {
+    const log = srv.stderr();
+    assert.doesNotMatch(log, /jdlat_|jdl_user_|jdl_own_key|test-introspect-secret|wrong-secret/);
+  }
+});
+
+// --- fail closed ----------------------------------------------------------------
+
+test('required without MCP_INTROSPECT_SECRET: gated paths 503, X-API-Key still works, logged once', async () => {
+  for (const headers of [{}, bearer('jdlat_root')]) {
+    const r = await rpc(NOSECRET.base, '/', INIT, headers);
+    assert.equal(r.status, 503);
+  }
+  assert.equal((await rpc(NOSECRET.base, '/', SEARCH, { 'x-api-key': 'jdl_own_key' })).status, 200);
+  assert.equal(lastApiKey(), 'jdl_own_key');
+  assert.equal(NOSECRET.stderr().match(/MCP_INTROSPECT_SECRET is unset/g)?.length, 1);
+});
+
+test('introspection unreachable or refusing our secret -> 503, never 401', async () => {
+  for (const srv of [DEADINTRO, BADSECRET]) {
+    const r = await rpc(srv.base, '/', INIT, bearer('jdlat_root'));
+    assert.equal(r.status, 503);
+    assert.equal(r.www, null);
+  }
+});

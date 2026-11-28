@@ -32,7 +32,9 @@ jobs:
       - run:
           # `npm test` builds first, then runs the integration suite against the
           # built server: MCP served at the root path (Claude), /mcp (ChatGPT),
-          # legacy /sse, all five tools, and find_similar_jobs by job handle.
+          # legacy /sse retired (410), all five tools, find_similar_jobs by job
+          # handle, and the OAuth gate in every AUTH_MODE (test/auth.test.mjs,
+          # against local fake API + introspection servers).
           # The live-API checks go soft on network failure so a JDL blip cannot
           # redden an unrelated build.
           name: Build and run integration tests
@@ -101,14 +103,43 @@ jobs:
             done
             [ "$code" = "200" ] || { echo "FAIL: /health returned $code"; exit 1; }
 
-            # MCP initialize over the ROOT path — what Claude actually does.
-            root=$(curl -s -o /tmp/mcp.out -w '%{http_code}' -X POST "$BASE/" \
-              -H 'content-type: application/json' \
-              -H 'accept: application/json, text/event-stream' \
-              -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}')
-            grep -q 'jobdatalake' /tmp/mcp.out \
-              || { echo "FAIL: root MCP initialize returned $root"; head -c 400 /tmp/mcp.out; exit 1; }
-            echo "smoke check passed: /health 200, root MCP initialize OK"
+            # The revision reports its AUTH_MODE; the root must answer the way
+            # that mode promises. off/test: anonymous initialize at the ROOT --
+            # what Claude does today. required: a 401 that points the client at
+            # the protected-resource metadata, which must itself be served.
+            mode=$(curl -s "$BASE/health" | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{process.stdout.write(JSON.parse(s).authMode||"")}catch{}})')
+            [ -n "$mode" ] || { echo "FAIL: /health did not report authMode"; exit 1; }
+            echo "deployed AUTH_MODE=$mode"
+            INIT='{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2024-11-05","capabilities":{},"clientInfo":{"name":"smoke","version":"1"}}}'
+            post() {
+              curl -s -D /tmp/mcp.hdr -o /tmp/mcp.out -w '%{http_code}' -X POST "$BASE$1" \
+                -H 'content-type: application/json' \
+                -H 'accept: application/json, text/event-stream' \
+                -d "$INIT"
+            }
+            expect_challenge() {
+              code=$(post "$1")
+              [ "$code" = "401" ] || { echo "FAIL: $1 returned $code, expected 401"; head -c 400 /tmp/mcp.out; exit 1; }
+              grep -qi "^www-authenticate: Bearer resource_metadata=\"$BASE/.well-known/oauth-protected-resource$2\"" /tmp/mcp.hdr \
+                || { echo "FAIL: $1 401 without the expected resource_metadata"; cat /tmp/mcp.hdr; exit 1; }
+              prm=$(curl -s -o /dev/null -w '%{http_code}' "$BASE/.well-known/oauth-protected-resource$2")
+              [ "$prm" = "200" ] || { echo "FAIL: PRM for $1 returned $prm"; exit 1; }
+            }
+            case "$mode" in
+              off|test)
+                root=$(post /)
+                grep -q 'jobdatalake' /tmp/mcp.out \
+                  || { echo "FAIL: root MCP initialize returned $root"; head -c 400 /tmp/mcp.out; exit 1; }
+                if [ "$mode" = "test" ]; then expect_challenge /auth-test /auth-test; fi
+                echo "smoke check passed: /health 200, root MCP initialize OK (AUTH_MODE=$mode)"
+                ;;
+              required)
+                expect_challenge / ""
+                expect_challenge /mcp /mcp
+                echo "smoke check passed: /health 200, root and /mcp challenge with resource_metadata"
+                ;;
+              *) echo "FAIL: unexpected authMode '$mode'"; exit 1 ;;
+            esac
 
 workflows:
   mcp-server:

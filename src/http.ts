@@ -15,15 +15,35 @@
 // the memory driver behind the OOM kills. Stateless removes both.
 import express, { type Request, type Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
-import { SSEServerTransport } from '@modelcontextprotocol/sdk/server/sse.js';
-import { createServer } from './server.js';
+import { createServer, MCP_FREE_KEY } from './server.js';
+import { AuthConfig, Authenticator, gatedPaths, parseAuthMode } from './auth.js';
+
+// --- Auth configuration (see src/auth.ts) -----------------------------------
+// AUTH_MODE=off (default) is the pre-OAuth behaviour exactly: nothing gated, no
+// metadata served, credentials ignored. Flipping it is a Cloud Run env change;
+// the undo is flipping it back.
+const parsed = parseAuthMode(process.env.AUTH_MODE);
+if (parsed.warning) console.error(parsed.warning);
+const authMode = parsed.mode;
+const authConfig = new AuthConfig(
+  authMode,
+  process.env.PUBLIC_BASE_URL || 'https://mcp.jobdatalake.com',
+  process.env.OAUTH_INTROSPECT_URL || 'https://api.jobdatalake.com/oauth/introspect',
+  process.env.MCP_INTROSPECT_SECRET || undefined,
+);
+const authenticator = new Authenticator(authConfig, MCP_FREE_KEY);
+const gated = new Set(gatedPaths(authMode));
+if (gated.size && !authConfig.introspectSecret) {
+  // Fail closed: gated paths answer 503 (X-API-Key still works) until it is set.
+  console.error(`AUTH_MODE=${authMode} but MCP_INTROSPECT_SECRET is unset: gated paths will return 503`);
+}
+
+// Key for requests on ungated paths: the operator's key if one is set on the
+// service, else the shared free key -- as before OAuth.
+const defaultKey = process.env.JDL_API_KEY || MCP_FREE_KEY;
 
 const app = express();
 app.use(express.json());
-
-// SSE sessions: these already evict correctly (res.on('close') always fires
-// for an HTTP response, unlike transport.onclose for an abandoned POST session).
-const sseTransports: Record<string, SSEServerTransport> = {};
 
 // Streamable HTTP requests currently being handled. Stateless, so this falls
 // back to zero between requests; a number that only climbs means a leak.
@@ -31,18 +51,36 @@ let inFlight = 0;
 
 // Health check for Cloud Run and uptime monitors. Heap and RSS are here because
 // the old session leak OOM-killed this service ~80x/day while looking like a
-// flaky endpoint from outside.
+// flaky endpoint from outside. authMode lets the CI smoke check know what the
+// deployed revision should answer at the root.
 app.get('/health', (_req: Request, res: Response) => {
   const mem = process.memoryUsage();
   res.json({
     status: 'ok',
+    authMode,
     inFlight,
-    sseSessions: Object.keys(sseTransports).length,
+    authCacheEntries: authenticator.cache.size,
     heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
     rssMb: Math.round(mem.rss / 1024 / 1024),
     uptimeSec: Math.round(process.uptime()),
   });
 });
+
+// Protected Resource Metadata (RFC 9728), one document per MCP URL, each naming
+// that URL as its `resource`. Not served when auth is off, so an `off` revision
+// looks exactly like the pre-OAuth server to clients that probe for it.
+if (authMode !== 'off') {
+  for (const path of ['/', '/mcp', '/auth-test']) {
+    const prmPath = `/.well-known/oauth-protected-resource${path === '/' ? '' : path}`;
+    app.get(prmPath, (_req: Request, res: Response) => {
+      res.set('Cache-Control', 'public, max-age=300').json(authConfig.prmBody(path));
+    });
+  }
+}
+
+function rpcError(res: Response, status: number, code: number, message: string, id: unknown) {
+  res.status(status).json({ jsonrpc: '2.0', error: { code, message }, id: id ?? null });
+}
 
 // Serve the Streamable HTTP endpoint at BOTH the root path and /mcp. The
 // existing Claude connector (and the Claude directory listing) connect at the
@@ -52,8 +90,35 @@ app.get('/health', (_req: Request, res: Response) => {
 //
 // A client may still send an mcp-session-id it got from the old stateful
 // server; stateless transports ignore it, so those clients just keep working.
-app.post(['/', '/mcp'], async (req: Request, res: Response) => {
-  const server = createServer();
+const mcpPaths = authMode === 'test' ? ['/', '/mcp', '/auth-test'] : ['/', '/mcp'];
+
+// The route's own path, not req.path: Express matches routes case-insensitively
+// and ignores a trailing slash, so req.path could be "/MCP" or "/mcp/" and miss
+// the gated set.
+const handleMcp = (path: string) => async (req: Request, res: Response) => {
+  const id = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body.id : null;
+  let apiKey = defaultKey;
+  if (gated.has(path)) {
+    let auth;
+    try {
+      auth = await authenticator.authenticate(req, path);
+    } catch (err: any) {
+      console.error('auth check failed:', err?.name ?? 'error');
+      auth = { kind: 'unavailable' as const };
+    }
+    if (auth.kind === 'unauthorized') {
+      res.set('WWW-Authenticate', authConfig.challenge(path, auth.invalid));
+      rpcError(res, 401, -32001, auth.invalid ? 'Invalid or expired token' : 'Authentication required', id);
+      return;
+    }
+    if (auth.kind === 'unavailable') {
+      rpcError(res, 503, -32603, 'Sign-in is temporarily unavailable. Try again shortly.', id);
+      return;
+    }
+    apiKey = auth.apiKey;
+  }
+
+  const server = createServer(apiKey);
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   inFlight++;
   res.on('close', () => {
@@ -67,14 +132,11 @@ app.post(['/', '/mcp'], async (req: Request, res: Response) => {
   } catch (err) {
     console.error('MCP request failed:', err);
     if (!res.headersSent) {
-      res.status(500).json({
-        jsonrpc: '2.0',
-        error: { code: -32603, message: 'Internal server error' },
-        id: null,
-      });
+      rpcError(res, 500, -32603, 'Internal server error', null);
     }
   }
-});
+};
+for (const path of mcpPaths) app.post(path, handleMcp(path));
 
 // No sessions means no server->client stream to open (GET) and nothing to
 // terminate (DELETE). 405 is the spec's answer for both.
@@ -85,36 +147,23 @@ const methodNotAllowed = (_req: Request, res: Response) => {
     id: null,
   });
 };
-app.get(['/', '/mcp'], methodNotAllowed);
-app.delete(['/', '/mcp'], methodNotAllowed);
+app.get(mcpPaths, methodNotAllowed);
+app.delete(mcpPaths, methodNotAllowed);
 
-// --- Legacy SSE transport (backward compatibility) -------------------------
-// The Claude connector directory and existing remote clients connect over SSE
-// at /sse. Keep it alongside Streamable HTTP so upgrading the server does not
-// break them: GET /sse opens the stream; the client POSTs messages to /messages
-// (the path is advertised to the client when the stream opens).
-
-app.get('/sse', async (_req: Request, res: Response) => {
-  const transport = new SSEServerTransport('/messages', res);
-  sseTransports[transport.sessionId] = transport;
-  res.on('close', () => {
-    delete sseTransports[transport.sessionId];
+// --- Legacy SSE transport: retired 2026-11-28 --------------------------------
+// The Claude connector never used it (Cloud Run logs, 7 days: ~16 requests to
+// /sse from scripts vs 2,752 Claude POSTs to / in one day), and it could not
+// carry the OAuth gate cleanly. 410 tells scripts where to go instead.
+const gone = (_req: Request, res: Response) => {
+  res.status(410).json({
+    error: 'gone',
+    message: 'The SSE transport is retired. Use Streamable HTTP (POST) at the URL below.',
+    url: `${authConfig.baseUrl}/`,
   });
-  const server = createServer();
-  await server.connect(transport);
-});
-
-app.post('/messages', async (req: Request, res: Response) => {
-  const sessionId = req.query.sessionId as string | undefined;
-  const transport = sessionId ? sseTransports[sessionId] : undefined;
-  if (!transport) {
-    res.status(400).send('No active SSE session for the given sessionId');
-    return;
-  }
-  await transport.handlePostMessage(req, res, req.body);
-});
+};
+app.all(['/sse', '/messages'], gone);
 
 const port = parseInt(process.env.PORT || '8080', 10);
 app.listen(port, () => {
-  console.log(`JobDataLake MCP server (Streamable HTTP) listening on :${port}`);
+  console.log(`JobDataLake MCP server (Streamable HTTP) listening on :${port}, AUTH_MODE=${authMode}`);
 });

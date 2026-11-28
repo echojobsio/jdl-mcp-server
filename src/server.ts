@@ -1,4 +1,4 @@
-// Shared MCP server factory. `createServer()` builds the JobDataLake MCP server
+// Shared MCP server factory. `createServer(apiKey)` builds the JobDataLake MCP server
 // with all tools registered but does NOT connect a transport — the stdio entry
 // (index.ts, for the npm package) and the Streamable HTTP entry (http.ts, for
 // the Cloud Run remote) each attach their own transport. This lets one codebase
@@ -7,11 +7,10 @@ import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { JDLClient } from './client.js';
 
-const MCP_FREE_KEY = 'jdl_mcp_free_1acbcbd08671a764833c21b4446ee3d6';
-const apiKey = process.env.JDL_API_KEY || MCP_FREE_KEY;
-const isFreeMode = apiKey === MCP_FREE_KEY;
-
-const client = new JDLClient(apiKey);
+// The public shared key (500 calls/day, counted per client IP by the API). Used
+// by the npm package when JDL_API_KEY is unset and by the hosted server for
+// ungated, uncredentialed requests.
+export const MCP_FREE_KEY = 'jdl_mcp_free_1acbcbd08671a764833c21b4446ee3d6';
 
 export const CONTINENT_MAP: Record<string, string> = {
   'europe': 'DE,GB,FR,NL,ES,IT,SE,PL,IE,CH,AT,BE,DK,NO,FI,PT,CZ,RO,HU,GR',
@@ -40,12 +39,29 @@ export function formatSalary(min: number | undefined, max: number | undefined): 
 // Callers append tool output directly after this banner, so it must end with a
 // separator of its own. Without the trailing newlines every free-tier response
 // read "...free calls remaining todayFound 224,511 jobs (showing 1)".
-function mcpWarning(remaining?: number): string {
+function mcpWarning(isFreeMode: boolean, remaining?: number): string {
   if (!isFreeMode || remaining === undefined) return '';
-  if (remaining <= 0) return '⚠️ Daily free limit reached. Get unlimited access with your own API key at jobdatalake.com\n\n';
-  if (remaining <= 50) return `⚠️ ${remaining}/500 free calls remaining today. Get unlimited access at jobdatalake.com\n\n`;
+  if (remaining <= 0) return '⚠️ Daily free limit reached. Sign up free at jobdatalake.com for your own API key (1,000 credits included)\n\n';
+  if (remaining <= 50) return `⚠️ ${remaining}/500 free calls remaining today. Sign up free at jobdatalake.com for your own API key\n\n`;
   return `📊 ${remaining}/500 free calls remaining today\n\n`;
 }
+
+// Every tool needs the caller signed in on the hosted connector. ChatGPT reads
+// this per tool to decide when to offer account linking; Claude starts sign-in
+// from the transport-level 401 instead. The SDK drops unknown top-level tool
+// fields, so it travels in _meta (passed through to tools/list untouched).
+const TOOL_META = { securitySchemes: [{ type: 'oauth2', scopes: ['jobs:read'] }] };
+
+// Read-only; queries the JobDataLake API only. All three hints are set
+// explicitly because MCP hosts' review (e.g. the ChatGPT app directory) reads
+// them, and chatgpt-app-submission.json must state the same values.
+// openWorldHint is false: the domain of interaction is one first-party API
+// over a fixed corpus, and no tool here can modify public or third-party state.
+const READ_ONLY = { readOnlyHint: true, openWorldHint: false, destructiveHint: false };
+
+const INSTRUCTIONS_BASE = 'JobDataLake MCP server — 1M+ enriched job listings collected from company applicant tracking systems. Tools: search_jobs (keyword/filter search with salary, skills, location, date, seniority filters), get_job (full job detail + description), get_company (company profile), find_similar_jobs (vector similarity for remote/tech jobs), get_filter_options (discover available filter values). Location supports continents (Europe, Asia, Latin America) and ISO country codes. Salary is in thousands (150 = $150k).';
+const INSTRUCTIONS_FREE = ' This session uses the shared free tier (500 calls/day). Use your own API key from jobdatalake.com to have calls billed to your account.';
+const INSTRUCTIONS_KEYED = ' Calls are billed to the signed-in JobDataLake account.';
 
 // Tool input schemas live at module scope so every server shares them. The
 // hosted HTTP entry builds a fresh server per request (it is stateless), and
@@ -87,28 +103,31 @@ const getFilterOptionsShape = {
   facets: z.string().optional().default('seniority,job_function,remote_type,employment_type,required_skills').describe('Comma-separated facet fields to retrieve'),
 };
 
-export function createServer(): McpServer {
+// Builds one server bound to one API key. The hosted entry calls this per
+// request with the key that request resolved to (a signed-in user's connector
+// key, their own X-API-Key, or the free key), so nothing key-related lives at
+// module scope and one user's key can never serve another user's request.
+export function createServer(apiKey: string): McpServer {
+const client = new JDLClient(apiKey);
+const isFreeMode = apiKey === MCP_FREE_KEY;
 const server = new McpServer({
   name: 'jobdatalake',
   version: '1.0.0',
 }, {
   capabilities: { tools: {} },
-  instructions: 'JobDataLake MCP server — 1,080,000+ enriched job listings from 20,000+ companies across 40+ ATS platforms, updated hourly. Tools: search_jobs (keyword/filter search with salary, skills, location, date, seniority filters), get_job (full job detail + description), get_company (company profile), find_similar_jobs (vector similarity for remote/tech jobs), get_filter_options (discover available filter values). Location supports continents (Europe, Asia, Latin America) and ISO country codes. Salary is in thousands (150 = $150k). Free tier: 500 calls/day, unlimited with your own API key from jobdatalake.com.',
+  instructions: INSTRUCTIONS_BASE + (isFreeMode ? INSTRUCTIONS_FREE : INSTRUCTIONS_KEYED),
 });
 
 // --- search_jobs ---
-server.tool(
+server.registerTool(
   'search_jobs',
-  'Search 1M+ job listings from 20K+ companies. Supports keyword search, AI semantic search, filters for location, salary, remote type, seniority, skills, and more.',
-  searchJobsShape,
-  // Read-only; queries the JobDataLake API only. All three hints are set
-  // explicitly because MCP hosts' review (e.g. the ChatGPT app directory) reads
-  // them, and chatgpt-app-submission.json must state the same values.
-  // openWorldHint is false: the domain of interaction is one first-party API
-  // over a fixed corpus, and no tool here can modify public or third-party
-  // state. (The previous comment said "fetches live external data" directly
-  // above openWorldHint: false, which read as a contradiction.)
-  { readOnlyHint: true, openWorldHint: false, destructiveHint: false },
+  {
+    title: 'Search jobs',
+    description: 'Search 1M+ job listings from 20K+ companies. Supports keyword search, AI semantic search, filters for location, salary, remote type, seniority, skills, and more.',
+    inputSchema: searchJobsShape,
+    annotations: READ_ONLY,
+    _meta: TOOL_META,
+  },
   async (args) => {
     const params: Record<string, string> = {};
     if (args.query) params.q = args.query;
@@ -169,7 +188,7 @@ server.tool(
         job_handle: j.job_handle || '',
       }));
 
-      let text = mcpWarning(result.mcpRemaining);
+      let text = mcpWarning(isFreeMode, result.mcpRemaining);
       if (jobs.length === 0) {
         text += `No jobs found matching your filters. Try:\n- Removing the salary filter (many jobs don't disclose salary)\n- Broadening the location or remote type\n- Using fewer skill filters\n- Expanding the date range`;
       } else {
@@ -186,18 +205,22 @@ server.tool(
 );
 
 // --- get_job ---
-server.tool(
+server.registerTool(
   'get_job',
-  'Get full details for a specific job listing including description, requirements, salary, and apply link. Use the job_handle ID from search_jobs results.',
-  getJobShape,
-  { readOnlyHint: true, openWorldHint: false, destructiveHint: false },
+  {
+    title: 'Get job details',
+    description: 'Get full details for a specific job listing including description, requirements, salary, and apply link. Use the job_handle ID from search_jobs results.',
+    inputSchema: getJobShape,
+    annotations: READ_ONLY,
+    _meta: TOOL_META,
+  },
   async (args) => {
     try {
       const result = await client.getJob(args.job_id);
       const job = result.data;
       const salary = formatSalary(job.salary_min, job.salary_max);
 
-      let text = mcpWarning(result.mcpRemaining);
+      let text = mcpWarning(isFreeMode, result.mcpRemaining);
       text += `**${job.title}** at ${job.company?.name || job.company_name || 'Unknown'}\n\n` +
         `Location: ${job.locations?.join(', ') || 'Not specified'}\n` +
         `Salary: ${salary}\n` +
@@ -215,17 +238,21 @@ server.tool(
 );
 
 // --- get_company ---
-server.tool(
+server.registerTool(
   'get_company',
-  'Get company profile including open job count, industry, size, and career page URL.',
-  getCompanyShape,
-  { readOnlyHint: true, openWorldHint: false, destructiveHint: false },
+  {
+    title: 'Get company profile',
+    description: 'Get company profile including open job count, industry, size, and career page URL.',
+    inputSchema: getCompanyShape,
+    annotations: READ_ONLY,
+    _meta: TOOL_META,
+  },
   async (args) => {
     try {
       const result = await client.getCompany(args.company);
       const company = result.data;
       const companyName = company.name || company.profile_name || company.handle || 'Unknown';
-      let text = mcpWarning(result.mcpRemaining);
+      let text = mcpWarning(isFreeMode, result.mcpRemaining);
       text += `**${companyName}** (${company.domain || company.domain_name})\n\n` +
         `Industry: ${company.industry?.join(', ') || 'Not specified'}\n` +
         `Size: ${company.employee_count || 'Not specified'}\n` +
@@ -254,11 +281,15 @@ server.tool(
 // fails honestly with a 404.
 const RAW_JOB_ID = /^[a-f0-9]{24}$/;
 
-server.tool(
+server.registerTool(
   'find_similar_jobs',
-  'Find jobs similar to a given job listing using AI vector similarity. Great for "more like this" discovery.',
-  findSimilarJobsShape,
-  { readOnlyHint: true, openWorldHint: false, destructiveHint: false },
+  {
+    title: 'Find similar jobs',
+    description: 'Find jobs similar to a given job listing using AI vector similarity. Great for "more like this" discovery.',
+    inputSchema: findSimilarJobsShape,
+    annotations: READ_ONLY,
+    _meta: TOOL_META,
+  },
   async (args) => {
     let similarTo = args.job_id;
 
@@ -296,7 +327,7 @@ server.tool(
         job_handle: j.job_handle || '',
       }));
 
-      let text = mcpWarning(result.mcpRemaining);
+      let text = mcpWarning(isFreeMode, result.mcpRemaining);
       text += `Found ${jobs.length} similar jobs:\n\n${jobs.map((j: any, i: number) =>
         `${i + 1}. **${j.title}** at ${j.company} — ${j.salary} ${j.score}\n   ID: ${j.job_handle}`
       ).join('\n')}`;
@@ -318,16 +349,20 @@ server.tool(
 
 
 // --- get_filter_options ---
-server.tool(
+server.registerTool(
   'get_filter_options',
-  'Get available filter values (seniority levels, job functions, skills, etc.) with job counts. Useful for discovering what values to use in search filters.',
-  getFilterOptionsShape,
-  { readOnlyHint: true, openWorldHint: false, destructiveHint: false },
+  {
+    title: 'Get filter options',
+    description: 'Get available filter values (seniority levels, job functions, skills, etc.) with job counts. Useful for discovering what values to use in search filters.',
+    inputSchema: getFilterOptionsShape,
+    annotations: READ_ONLY,
+    _meta: TOOL_META,
+  },
   async (args) => {
     try {
       const result = await client.searchJobs({ q: '*', per_page: '0', facets: args.facets ?? 'seniority,job_function,remote_type,employment_type,required_skills' });
       const facets = result.data.facets || {};
-      let text = mcpWarning(result.mcpRemaining);
+      let text = mcpWarning(isFreeMode, result.mcpRemaining);
       text += 'Available filter values:\n';
       for (const [field, values] of Object.entries(facets)) {
         text += `\n**${field}:**\n`;

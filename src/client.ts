@@ -1,4 +1,6 @@
-const JDL_API = 'https://api.jobdatalake.com';
+// Overridable so tests can point the server at a local fake API. Read once at
+// startup; production never sets it.
+const JDL_API = (process.env.JDL_API_BASE_URL || 'https://api.jobdatalake.com').replace(/\/+$/, '');
 
 export interface JDLResponse {
   data: any;
@@ -27,7 +29,7 @@ export class JDLClient {
       if (res.status === 429) {
         // Check if it's MCP daily limit
         if (body.includes('Daily limit')) {
-          throw new Error('Daily free limit reached (500/day). Get unlimited access with your own API key at https://www.jobdatalake.com');
+          throw new Error('Daily free limit reached (500/day). Sign up free at https://www.jobdatalake.com for your own API key (1,000 credits included)');
         }
         throw new Error('Rate limit exceeded. Wait a moment and try again.');
       }
