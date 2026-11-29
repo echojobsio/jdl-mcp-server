@@ -70,7 +70,7 @@ app.get('/health', (_req: Request, res: Response) => {
 // that URL as its `resource`. Not served when auth is off, so an `off` revision
 // looks exactly like the pre-OAuth server to clients that probe for it.
 if (authMode !== 'off') {
-  for (const path of ['/', '/mcp', '/auth-test']) {
+  for (const path of ['/', '/mcp', '/auth-test', '/chatgpt']) {
     const prmPath = `/.well-known/oauth-protected-resource${path === '/' ? '' : path}`;
     app.get(prmPath, (_req: Request, res: Response) => {
       res.set('Cache-Control', 'public, max-age=300').json(authConfig.prmBody(path));
@@ -90,7 +90,9 @@ function rpcError(res: Response, status: number, code: number, message: string, 
 //
 // A client may still send an mcp-session-id it got from the old stateful
 // server; stateless transports ignore it, so those clients just keep working.
-const mcpPaths = authMode === 'test' ? ['/', '/mcp', '/auth-test'] : ['/', '/mcp'];
+// `/chatgpt` is served in every mode: with AUTH_MODE=off (the rollback) the
+// ChatGPT app keeps working, just without sign-in, instead of getting a 404.
+const mcpPaths = authMode === 'test' ? ['/', '/mcp', '/auth-test', '/chatgpt'] : ['/', '/mcp', '/chatgpt'];
 
 // The route's own path, not req.path: Express matches routes case-insensitively
 // and ignores a trailing slash, so req.path could be "/MCP" or "/mcp/" and miss

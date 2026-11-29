@@ -26,6 +26,7 @@ const TOKENS = {
   jdlat_root_noslash: { aud: PUB, api_key: 'jdl_user_noslash' },
   jdlat_mcp: { aud: `${PUB}/mcp`, api_key: 'jdl_user_mcp' },
   jdlat_authtest: { aud: `${PUB}/auth-test`, api_key: 'jdl_user_authtest' },
+  jdlat_chatgpt: { aud: `${PUB}/chatgpt`, api_key: 'jdl_user_chatgpt' },
   jdlat_array_aud: { aud: ['https://elsewhere.example', `${PUB}/`], api_key: 'jdl_user_array' },
   jdlat_expired: { aud: `${PUB}/`, api_key: 'jdl_user_expired', exp: () => nowSec() - 10 },
 };
@@ -190,7 +191,7 @@ test('off: no protected-resource metadata and no /auth-test', async () => {
 // --- protected resource metadata ------------------------------------------------
 
 test('PRM bodies: one per MCP URL, resource equals that URL', async () => {
-  for (const [p, resource] of [['', `${PUB}/`], ['/mcp', `${PUB}/mcp`], ['/auth-test', `${PUB}/auth-test`]]) {
+  for (const [p, resource] of [['', `${PUB}/`], ['/mcp', `${PUB}/mcp`], ['/auth-test', `${PUB}/auth-test`], ['/chatgpt', `${PUB}/chatgpt`]]) {
     for (const srv of [TEST, REQ]) {
       const r = await fetch(`${srv.base}/.well-known/oauth-protected-resource${p}`);
       assert.equal(r.status, 200);
@@ -237,10 +238,27 @@ test('test: a token for / is rejected at /auth-test (audience)', async () => {
   assert.equal(r.www, INVALID(`${PRM}/auth-test`));
 });
 
+test('test: /chatgpt is gated while / and /mcp stay open', async () => {
+  const r = await rpc(TEST.base, '/chatgpt', INIT);
+  assert.equal(r.status, 401);
+  assert.equal(r.www, CHALLENGE(`${PRM}/chatgpt`));
+  const ok = await rpc(TEST.base, '/chatgpt', SEARCH, bearer('jdlat_chatgpt'));
+  assert.equal(ok.status, 200);
+  assert.equal(lastApiKey(), 'jdl_user_chatgpt');
+  const wrong = await rpc(TEST.base, '/chatgpt', INIT, bearer('jdlat_mcp'));
+  assert.equal(wrong.status, 401, 'a token for /mcp is not valid at /chatgpt');
+});
+
+test('off: /chatgpt is served without sign-in (rollback keeps the app working)', async () => {
+  const r = await rpc(OFF.base, '/chatgpt', SEARCH);
+  assert.equal(r.status, 200);
+  assert.equal(lastApiKey(), MCP_FREE_KEY);
+});
+
 // --- AUTH_MODE=required -------------------------------------------------------
 
 test('required: no credential -> 401 with the exact challenge per path', async () => {
-  for (const [path, prm] of [['/', PRM], ['/mcp', `${PRM}/mcp`]]) {
+  for (const [path, prm] of [['/', PRM], ['/mcp', `${PRM}/mcp`], ['/chatgpt', `${PRM}/chatgpt`]]) {
     for (const payload of [INIT, LIST, SEARCH]) {
       const r = await rpc(REQ.base, path, payload);
       assert.equal(r.status, 401, `${path} ${payload.method}`);
