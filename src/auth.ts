@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import type { Request } from 'express';
 
-export type AuthMode = 'off' | 'test' | 'required';
+export type AuthMode = 'off' | 'test' | 'listing' | 'required';
 export const SCOPE = 'jobs:read';
 export const AUTHORIZATION_SERVER = 'https://api.jobdatalake.com';
 
@@ -18,8 +18,8 @@ export const AUTHORIZATION_SERVER = 'https://api.jobdatalake.com';
 export function parseAuthMode(raw: string | undefined): { mode: AuthMode; warning?: string } {
   const v = (raw ?? '').trim().toLowerCase();
   if (v === '' || v === 'off') return { mode: 'off' };
-  if (v === 'test' || v === 'required') return { mode: v };
-  return { mode: 'required', warning: `AUTH_MODE="${raw}" is not off|test|required; treating it as required` };
+  if (v === 'test' || v === 'listing' || v === 'required') return { mode: v };
+  return { mode: 'required', warning: `AUTH_MODE="${raw}" is not off|test|listing|required; treating it as required` };
 }
 
 // The paths that require a credential in each mode. `/auth-test` exists only in
@@ -27,8 +27,11 @@ export function parseAuthMode(raw: string | undefined): { mode: AuthMode; warnin
 // `/chatgpt` is the ChatGPT app's URL: gated whenever auth is on, so the app can
 // ship with sign-in while `/` (the current Claude listing) and `/mcp` (Codex and
 // scripts, ~2k requests/week without sign-in) stay open until `required`.
+// `listing` gates `/` too (the Claude directory listing signs in) while `/mcp`
+// stays open for Codex and scripts until they have been told.
 export function gatedPaths(mode: AuthMode): string[] {
   if (mode === 'test') return ['/auth-test', '/chatgpt'];
+  if (mode === 'listing') return ['/', '/chatgpt'];
   if (mode === 'required') return ['/', '/mcp', '/chatgpt'];
   return [];
 }

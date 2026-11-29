@@ -109,6 +109,7 @@ test('parseAuthMode defaults to off and fails closed on unknown values', () => {
   assert.equal(parseAuthMode(undefined).mode, 'off');
   assert.equal(parseAuthMode(' Required ').mode, 'required');
   assert.equal(parseAuthMode('test').mode, 'test');
+  assert.equal(parseAuthMode('listing').mode, 'listing');
   const bad = parseAuthMode('on');
   assert.equal(bad.mode, 'required');
   assert.ok(bad.warning);

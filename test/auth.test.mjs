@@ -107,7 +107,7 @@ async function startMcp(env) {
   throw new Error(`server (${JSON.stringify(env)}) did not start: ${stderr}`);
 }
 
-let OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET;
+let OFF, TEST, LISTING, REQ, NOSECRET, DEADINTRO, BADSECRET;
 
 before(async () => {
   const introPort = await listen(introspectServer);
@@ -118,9 +118,10 @@ before(async () => {
     MCP_INTROSPECT_SECRET: SECRET,
   };
   const deadPort = await freePort();
-  [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET] = await Promise.all([
+  [OFF, TEST, LISTING, REQ, NOSECRET, DEADINTRO, BADSECRET] = await Promise.all([
     startMcp({ ...common, AUTH_MODE: 'off' }),
     startMcp({ ...common, AUTH_MODE: 'test' }),
+    startMcp({ ...common, AUTH_MODE: 'listing' }),
     startMcp({ ...common, AUTH_MODE: 'required' }),
     startMcp({ ...common, AUTH_MODE: 'required', MCP_INTROSPECT_SECRET: '' }),
     startMcp({ ...common, AUTH_MODE: 'required', OAUTH_INTROSPECT_URL: `http://127.0.0.1:${deadPort}/oauth/introspect` }),
@@ -285,6 +286,41 @@ test('signed in, out of credits: tool error says what happened, cost and where t
   assert.match(text, /\$50 for 100,000 credits/);
 });
 
+// --- AUTH_MODE=listing --------------------------------------------------------
+
+test('listing: / and /chatgpt challenge, /mcp stays anonymous', async () => {
+  for (const [path, prm] of [['/', PRM], ['/chatgpt', `${PRM}/chatgpt`]]) {
+    const r = await rpc(LISTING.base, path, INIT);
+    assert.equal(r.status, 401, path);
+    assert.equal(r.www, CHALLENGE(prm));
+  }
+  const open = await rpc(LISTING.base, '/mcp', SEARCH);
+  assert.equal(open.status, 200);
+  assert.equal(lastApiKey(), MCP_FREE_KEY);
+  assert.equal((await rpc(LISTING.base, '/auth-test', INIT)).status, 404, '/auth-test exists only in test mode');
+});
+
+test('listing: a token for / reaches the API with the user key', async () => {
+  const r = await rpc(LISTING.base, '/', SEARCH, bearer('jdlat_root'));
+  assert.equal(r.status, 200);
+  assert.equal(lastApiKey(), 'jdl_user_root');
+  assert.match(toolText(r), /^Found 1 jobs/, 'no free banner for a signed-in user');
+});
+
+test('listing: query strings and case variants cannot skip the gate', async () => {
+  for (const path of ['/?x=1', '/CHATGPT', '/chatgpt/']) {
+    const r = await rpc(LISTING.base, path, INIT);
+    assert.ok(r.status === 401 || r.status === 404, `${path} returned ${r.status}`);
+  }
+});
+
+test('listing: PRM served for / and /chatgpt', async () => {
+  for (const p of ['', '/chatgpt']) {
+    const r = await fetch(`${LISTING.base}/.well-known/oauth-protected-resource${p}`);
+    assert.equal(r.status, 200, p);
+  }
+});
+
 // --- AUTH_MODE=required -------------------------------------------------------
 
 test('required: no credential -> 401 with the exact challenge per path', async () => {
@@ -411,7 +447,7 @@ test('required: nothing held after requests; cache bounded', async () => {
 });
 
 test('no token or key ever appears in server logs', async () => {
-  for (const srv of [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET]) {
+  for (const srv of [OFF, TEST, LISTING, REQ, NOSECRET, DEADINTRO, BADSECRET]) {
     const log = srv.stderr();
     assert.doesNotMatch(log, /jdlat_|jdl_user_|jdl_own_key|test-introspect-secret|wrong-secret/);
   }
