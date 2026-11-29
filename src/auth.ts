@@ -26,7 +26,8 @@ export function parseAuthMode(raw: string | undefined): { mode: AuthMode; warnin
 // `test` mode, so both clients can be tried end to end while `/` stays anonymous.
 // `/chatgpt` is the ChatGPT app's URL: gated whenever auth is on, so the app can
 // ship with sign-in while `/` (the current Claude listing) and `/mcp` (Codex and
-// scripts, ~2k requests/week without sign-in) stay open until `required`.
+// scripts) stay open until `required`. Most non-Claude clients actually use `/`:
+// 2026-11-28..29 logs had ~1,450 non-Claude POSTs at `/` vs ~110 at `/mcp`.
 export function gatedPaths(mode: AuthMode): string[] {
   if (mode === 'test') return ['/auth-test', '/chatgpt'];
   if (mode === 'required') return ['/', '/mcp', '/chatgpt'];
