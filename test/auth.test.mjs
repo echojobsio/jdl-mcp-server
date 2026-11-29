@@ -27,6 +27,8 @@ const TOKENS = {
   jdlat_mcp: { aud: `${PUB}/mcp`, api_key: 'jdl_user_mcp' },
   jdlat_authtest: { aud: `${PUB}/auth-test`, api_key: 'jdl_user_authtest' },
   jdlat_chatgpt: { aud: `${PUB}/chatgpt`, api_key: 'jdl_user_chatgpt' },
+  jdlat_low: { aud: `${PUB}/chatgpt`, api_key: 'jdl_user_low' },
+  jdlat_broke: { aud: `${PUB}/chatgpt`, api_key: 'jdl_user_broke' },
   jdlat_array_aud: { aud: ['https://elsewhere.example', `${PUB}/`], api_key: 'jdl_user_array' },
   jdlat_expired: { aud: `${PUB}/`, api_key: 'jdl_user_expired', exp: () => nowSec() - 10 },
 };
@@ -63,6 +65,9 @@ const apiServer = http.createServer((req, res) => {
   apiCalls.push({ path: req.url, key, authorization: req.headers.authorization });
   res.setHeader('content-type', 'application/json');
   if (key === MCP_FREE_KEY) res.setHeader('X-MCP-Remaining', '499');
+  if (key === 'jdl_user_chatgpt') res.setHeader('X-Credits-Remaining', '900');
+  if (key === 'jdl_user_low') res.setHeader('X-Credits-Remaining', '12');
+  if (key === 'jdl_user_broke') { res.writeHead(402).end('{"error":"insufficient credits"}'); return; }
   if (req.url.startsWith('/v1/jobs')) {
     res.end(JSON.stringify({ found: 1, jobs: [{ title: 'Fake Engineer', company_name: 'Acme', job_handle: 'acme-fake-engineer-1' }] }));
     return;
@@ -253,6 +258,31 @@ test('off: /chatgpt is served without sign-in (rollback keeps the app working)',
   const r = await rpc(OFF.base, '/chatgpt', SEARCH);
   assert.equal(r.status, 200);
   assert.equal(lastApiKey(), MCP_FREE_KEY);
+});
+
+test('signed in, plenty of credits: no banner', async () => {
+  const r = await rpc(TEST.base, '/chatgpt', SEARCH, bearer('jdlat_chatgpt'));
+  assert.match(toolText(r), /^Found 1 jobs/);
+});
+
+test('signed in, low credits: warning banner with the billing link', async () => {
+  const r = await rpc(TEST.base, '/chatgpt', SEARCH, bearer('jdlat_low'));
+  assert.equal(r.status, 200);
+  const text = toolText(r);
+  assert.match(text, /^⚠️ About 12 JobDataLake credits left on this account\. Top up at https:\/\/www\.jobdatalake\.com\/dashboard\/billing/);
+  assert.match(text, /\n\nFound 1 jobs/, 'banner is separated from the results');
+});
+
+test('signed in, out of credits: tool error says what happened, cost and where to pay', async () => {
+  const r = await rpc(TEST.base, '/chatgpt', SEARCH, bearer('jdlat_broke'));
+  assert.equal(r.status, 200);
+  const result = r.json?.result;
+  assert.equal(result?.isError, true);
+  const text = result.content[0].text;
+  assert.match(text, /out of credits, so the search did not run/);
+  assert.match(text, /1 credit/);
+  assert.match(text, /https:\/\/www\.jobdatalake\.com\/dashboard\/billing/);
+  assert.match(text, /\$50 for 100,000 credits/);
 });
 
 // --- AUTH_MODE=required -------------------------------------------------------
