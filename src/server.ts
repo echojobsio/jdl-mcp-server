@@ -5,7 +5,7 @@
 // serve both local (Claude Desktop/CLI) and hosted (ChatGPT/Claude directory) use.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { JDLClient } from './client.js';
+import { BILLING_URL, JDLClient } from './client.js';
 
 // The public shared key (500 calls/day, counted per client IP by the API). Used
 // by the npm package when JDL_API_KEY is unset and by the hosted server for
@@ -39,8 +39,18 @@ export function formatSalary(min: number | undefined, max: number | undefined): 
 // Callers append tool output directly after this banner, so it must end with a
 // separator of its own. Without the trailing newlines every free-tier response
 // read "...free calls remaining todayFound 224,511 jobs (showing 1)".
-function mcpWarning(isFreeMode: boolean, remaining?: number): string {
-  if (!isFreeMode || remaining === undefined) return '';
+// Signed-in accounts get a heads-up before they run out (at or below this many
+// credits), instead of only an error once searches stop.
+export const LOW_CREDITS = 50;
+
+function mcpWarning(isFreeMode: boolean, result: { mcpRemaining?: number; creditsRemaining?: number }): string {
+  if (!isFreeMode) {
+    const left = result.creditsRemaining;
+    if (left === undefined || left > LOW_CREDITS) return '';
+    return `⚠️ About ${left} JobDataLake credits left on this account. Top up at ${BILLING_URL} (from $50 for 100,000 credits)\n\n`;
+  }
+  const remaining = result.mcpRemaining;
+  if (remaining === undefined) return '';
   if (remaining <= 0) return '⚠️ Daily free limit reached. Sign up free at jobdatalake.com for your own API key (1,000 credits included)\n\n';
   if (remaining <= 50) return `⚠️ ${remaining}/500 free calls remaining today. Sign up free at jobdatalake.com for your own API key\n\n`;
   return `📊 ${remaining}/500 free calls remaining today\n\n`;
@@ -188,7 +198,7 @@ server.registerTool(
         job_handle: j.job_handle || '',
       }));
 
-      let text = mcpWarning(isFreeMode, result.mcpRemaining);
+      let text = mcpWarning(isFreeMode, result);
       if (jobs.length === 0) {
         text += `No jobs found matching your filters. Try:\n- Removing the salary filter (many jobs don't disclose salary)\n- Broadening the location or remote type\n- Using fewer skill filters\n- Expanding the date range`;
       } else {
@@ -220,7 +230,7 @@ server.registerTool(
       const job = result.data;
       const salary = formatSalary(job.salary_min, job.salary_max);
 
-      let text = mcpWarning(isFreeMode, result.mcpRemaining);
+      let text = mcpWarning(isFreeMode, result);
       text += `**${job.title}** at ${job.company?.name || job.company_name || 'Unknown'}\n\n` +
         `Location: ${job.locations?.join(', ') || 'Not specified'}\n` +
         `Salary: ${salary}\n` +
@@ -252,7 +262,7 @@ server.registerTool(
       const result = await client.getCompany(args.company);
       const company = result.data;
       const companyName = company.name || company.profile_name || company.handle || 'Unknown';
-      let text = mcpWarning(isFreeMode, result.mcpRemaining);
+      let text = mcpWarning(isFreeMode, result);
       text += `**${companyName}** (${company.domain || company.domain_name})\n\n` +
         `Industry: ${company.industry?.join(', ') || 'Not specified'}\n` +
         `Size: ${company.employee_count || 'Not specified'}\n` +
@@ -327,7 +337,7 @@ server.registerTool(
         job_handle: j.job_handle || '',
       }));
 
-      let text = mcpWarning(isFreeMode, result.mcpRemaining);
+      let text = mcpWarning(isFreeMode, result);
       text += `Found ${jobs.length} similar jobs:\n\n${jobs.map((j: any, i: number) =>
         `${i + 1}. **${j.title}** at ${j.company} — ${j.salary} ${j.score}\n   ID: ${j.job_handle}`
       ).join('\n')}`;
@@ -362,7 +372,7 @@ server.registerTool(
     try {
       const result = await client.searchJobs({ q: '*', per_page: '0', facets: args.facets ?? 'seniority,job_function,remote_type,employment_type,required_skills' });
       const facets = result.data.facets || {};
-      let text = mcpWarning(isFreeMode, result.mcpRemaining);
+      let text = mcpWarning(isFreeMode, result);
       text += 'Available filter values:\n';
       for (const [field, values] of Object.entries(facets)) {
         text += `\n**${field}:**\n`;
