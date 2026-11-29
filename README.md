@@ -31,6 +31,23 @@ That's it. No API key needed. Then ask:
 
 Add `https://mcp.jobdatalake.com/` as a custom connector. The first call opens a JobDataLake sign-in; calls are then billed to your account's credits.
 
+### Apps that can't sign in (scripts, Codex, Cursor)
+
+The hosted server requires sign-in. If your client can't complete it, send your own API key ([free at jobdatalake.com](https://www.jobdatalake.com/register), 1,000 credits) as a header:
+
+```json
+{
+  "mcpServers": {
+    "jobdatalake": {
+      "url": "https://mcp.jobdatalake.com/mcp",
+      "headers": { "X-API-Key": "jdl_your_key_here" }
+    }
+  }
+}
+```
+
+Or use the npm package below, which needs no sign-in.
+
 ### Use your own API key
 
 Sign up at [jobdatalake.com](https://www.jobdatalake.com) for your own API key, then add it:
@@ -88,9 +105,11 @@ Find jobs similar to a given listing using AI vector similarity. Available for r
 
 **With your own API key:**
 - Free: 1,000 credits on signup
-- Starter: 1,000,000 credits — $200
-- Growth: 2,000,000 credits — $300
+- Starter: 100,000 credits — $50
+- Growth: 1,000,000 credits — $200
 - Business: 4,000,000 credits — $400
+
+Prices exclude tax.
 
 Credits never expire. [Get your API key](https://www.jobdatalake.com).
 

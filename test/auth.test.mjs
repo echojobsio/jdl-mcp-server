@@ -294,6 +294,8 @@ test('required: no credential -> 401 with the exact challenge per path', async (
       assert.equal(r.status, 401, `${path} ${payload.method}`);
       assert.equal(r.www, CHALLENGE(prm));
       assert.equal(r.json?.error?.code, -32001);
+      assert.match(r.json?.error?.message, /X-API-Key/, 'the 401 tells clients that cannot sign in what to do');
+      assert.match(r.json?.error?.message, /jobdatalake\.com\/register/);
     }
   }
   assert.equal((await rpc(REQ.base, '/auth-test', INIT)).status, 404, '/auth-test exists only in test mode');

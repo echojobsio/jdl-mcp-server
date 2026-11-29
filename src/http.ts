@@ -78,6 +78,11 @@ if (authMode !== 'off') {
   }
 }
 
+// Shown on every 401. Scripts and apps that can't run the OAuth sign-in (some
+// only support dynamic client registration, which we don't offer) can send a
+// user's own API key instead; see README "Apps that can't sign in".
+const KEY_HINT = 'Apps that cannot sign in can send a free API key from https://www.jobdatalake.com/register in the X-API-Key header.';
+
 function rpcError(res: Response, status: number, code: number, message: string, id: unknown) {
   res.status(status).json({ jsonrpc: '2.0', error: { code, message }, id: id ?? null });
 }
@@ -110,7 +115,7 @@ const handleMcp = (path: string) => async (req: Request, res: Response) => {
     }
     if (auth.kind === 'unauthorized') {
       res.set('WWW-Authenticate', authConfig.challenge(path, auth.invalid));
-      rpcError(res, 401, -32001, auth.invalid ? 'Invalid or expired token' : 'Authentication required', id);
+      rpcError(res, 401, -32001, auth.invalid ? `Invalid or expired token. Sign in again. ${KEY_HINT}` : `Sign in to JobDataLake to use this server. ${KEY_HINT}`, id);
       return;
     }
     if (auth.kind === 'unavailable') {
