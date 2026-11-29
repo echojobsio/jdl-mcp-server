@@ -24,9 +24,12 @@ export function parseAuthMode(raw: string | undefined): { mode: AuthMode; warnin
 
 // The paths that require a credential in each mode. `/auth-test` exists only in
 // `test` mode, so both clients can be tried end to end while `/` stays anonymous.
+// `/chatgpt` is the ChatGPT app's URL: gated whenever auth is on, so the app can
+// ship with sign-in while `/` (the current Claude listing) and `/mcp` (Codex and
+// scripts, ~2k requests/week without sign-in) stay open until `required`.
 export function gatedPaths(mode: AuthMode): string[] {
-  if (mode === 'test') return ['/auth-test'];
-  if (mode === 'required') return ['/', '/mcp'];
+  if (mode === 'test') return ['/auth-test', '/chatgpt'];
+  if (mode === 'required') return ['/', '/mcp', '/chatgpt'];
   return [];
 }
 
