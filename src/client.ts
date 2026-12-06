@@ -66,8 +66,8 @@ export class JDLClient {
     return this.request('/v1/jobs', params);
   }
 
-  async getJob(handle: string) {
-    return this.request(`/v1/jobs/${encodeURIComponent(handle)}`);
+  async getJob(handle: string, params: Record<string, string> = {}) {
+    return this.request(`/v1/jobs/${encodeURIComponent(handle)}`, params);
   }
 
   async getCompany(handle: string) {

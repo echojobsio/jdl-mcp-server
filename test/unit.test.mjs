@@ -113,3 +113,36 @@ test('parseAuthMode defaults to off and fails closed on unknown values', () => {
   assert.equal(bad.mode, 'required');
   assert.ok(bad.warning);
 });
+
+// --- apply links (tracked redirect) ---
+import { applyLink, newRef, APPLY_BASE } from '../dist/server.js';
+
+test('applyLink routes through the JobDataLake redirect with ref and source', () => {
+  const link = applyLink('acme-rn-x1', 'https://jobs.acme.com/1', 'Ab3_-x9Q', 'chatgpt');
+  assert.equal(link, `${APPLY_BASE}/acme-rn-x1?ref=Ab3_-x9Q&src=chatgpt`);
+  // The employer URL never rides in the link: the API picks the destination.
+  assert.ok(!link.includes('jobs.acme.com'));
+});
+
+test('applyLink keeps "no apply URL" empty and falls back to the direct URL without a handle', () => {
+  assert.equal(applyLink('acme-rn-x1', '', 'r', 'mcp'), '');
+  assert.equal(applyLink('acme-rn-x1', undefined, 'r', 'mcp'), '');
+  assert.equal(applyLink('', 'https://jobs.acme.com/1', 'r', 'mcp'), 'https://jobs.acme.com/1');
+});
+
+test('applyLink encodes odd handles', () => {
+  assert.equal(applyLink('a/b?c', 'https://x.example', 'r', 'mcp'), `${APPLY_BASE}/a%2Fb%3Fc?ref=r&src=mcp`);
+});
+
+test('APPLY_REDIRECT=off restores direct links (kill switch)', () => {
+  process.env.APPLY_REDIRECT = 'off';
+  try {
+    assert.equal(applyLink('acme-rn-x1', 'https://jobs.acme.com/1', 'r', 'mcp'), 'https://jobs.acme.com/1');
+  } finally {
+    delete process.env.APPLY_REDIRECT;
+  }
+});
+
+test('newRef matches what the API accepts ([A-Za-z0-9_-]{1,32})', () => {
+  for (let i = 0; i < 50; i++) assert.match(newRef(), /^[A-Za-z0-9_-]{12}$/);
+});
