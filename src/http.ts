@@ -49,6 +49,14 @@ app.use(express.json());
 // back to zero between requests; a number that only climbs means a leak.
 let inFlight = 0;
 
+// OpenAI plugin domain verification for mcp.jobdatalake.com (platform.openai.com
+// → Plugins → JobDataLake → MCPs). The token is public by design: OpenAI reads it
+// here, plain text, nothing else in the body. Keep it while the plugin is listed.
+const OPENAI_APPS_CHALLENGE = 'GvEpMs-3M8ufAK6IKMZNpRWU6pcMsIq__Drey8r5j-I';
+app.get('/.well-known/openai-apps-challenge', (_req: Request, res: Response) => {
+  res.type('text/plain').send(OPENAI_APPS_CHALLENGE);
+});
+
 // Health check for Cloud Run and uptime monitors. Heap and RSS are here because
 // the old session leak OOM-killed this service ~80x/day while looking like a
 // flaky endpoint from outside. authMode lets the CI smoke check know what the

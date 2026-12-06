@@ -438,3 +438,10 @@ test('introspection unreachable or refusing our secret -> 503, never 401', async
     assert.equal(r.www, null);
   }
 });
+
+test('serves the OpenAI domain-verification token as bare plain text', async () => {
+  const r = await fetch(`${OFF.base}/.well-known/openai-apps-challenge`);
+  assert.equal(r.status, 200);
+  assert.match(r.headers.get('content-type') || '', /^text\/plain/);
+  assert.equal(await r.text(), 'GvEpMs-3M8ufAK6IKMZNpRWU6pcMsIq__Drey8r5j-I');
+});
