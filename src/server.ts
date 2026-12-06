@@ -3,6 +3,7 @@
 // (index.ts, for the npm package) and the Streamable HTTP entry (http.ts, for
 // the Cloud Run remote) each attach their own transport. This lets one codebase
 // serve both local (Claude Desktop/CLI) and hosted (ChatGPT/Claude directory) use.
+import { randomBytes } from 'node:crypto';
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
 import { BILLING_URL, JDLClient } from './client.js';
@@ -54,6 +55,27 @@ function mcpWarning(isFreeMode: boolean, result: { mcpRemaining?: number; credit
   if (remaining <= 0) return '⚠️ Daily free limit reached. Sign up free at jobdatalake.com for your own API key (1,000 credits included)\n\n';
   if (remaining <= 50) return `⚠️ ${remaining}/500 free calls remaining today. Sign up free at jobdatalake.com for your own API key\n\n`;
   return `📊 ${remaining}/500 free calls remaining today\n\n`;
+}
+
+// Apply links go through the API's /apply/:handle redirect (jobdatalake API,
+// handler/apply.go) instead of straight to the employer, so we learn which jobs
+// people actually go to apply for. The redirect looks the job up by handle and
+// sends the visitor to its stored apply URL; nothing in the link chooses the
+// destination. `ref` ties a click to the tool call that showed it: the same ref
+// is sent to the API with that call, so it lands in jdl_api_calls.params next
+// to the account's key. `src` names the surface (chatgpt / mcp / npm).
+// APPLY_REDIRECT=off is the kill switch: links go back to the direct URL.
+export const APPLY_BASE = (process.env.JDL_APPLY_BASE_URL || 'https://api.jobdatalake.com/apply').replace(/\/+$/, '');
+
+export function newRef(): string {
+  return randomBytes(9).toString('base64url'); // 12 chars of [A-Za-z0-9_-]
+}
+
+export function applyLink(handle: string | undefined, directUrl: string | undefined, ref: string, source: string): string {
+  if (!directUrl) return '';
+  if (!handle || process.env.APPLY_REDIRECT === 'off') return directUrl;
+  const qs = new URLSearchParams({ ref, src: source }).toString();
+  return `${APPLY_BASE}/${encodeURIComponent(handle)}?${qs}`;
 }
 
 // Every tool needs the caller signed in on the hosted connector. ChatGPT reads
@@ -117,7 +139,10 @@ const getFilterOptionsShape = {
 // request with the key that request resolved to (a signed-in user's connector
 // key, their own X-API-Key, or the free key), so nothing key-related lives at
 // module scope and one user's key can never serve another user's request.
-export function createServer(apiKey: string): McpServer {
+// `source` labels apply links with the surface that served them: "chatgpt"
+// for the ChatGPT plugin's /chatgpt path, "mcp" for the other hosted paths
+// (Claude), "npm" for the local stdio package.
+export function createServer(apiKey: string, source = 'mcp'): McpServer {
 const client = new JDLClient(apiKey);
 const isFreeMode = apiKey === MCP_FREE_KEY;
 const server = new McpServer({
@@ -181,6 +206,8 @@ server.registerTool(
     params.per_page = String(Math.min(args.per_page ?? 20, 100));
 
     if (!params.q && !params.semantic_query) params.q = '*';
+    const ref = newRef();
+    params.ref = ref;
 
     try {
       const result = await client.searchJobs(params);
@@ -194,7 +221,7 @@ server.registerTool(
         seniority: j.seniority?.join(', ') || 'Not specified',
         skills: (j.required_skills || []).slice(0, 15).join(', ') + (j.required_skills?.length > 15 ? '...' : ''),
         posted: j.posted_at ? new Date(j.posted_at < 1e12 ? j.posted_at * 1000 : j.posted_at).toLocaleDateString() : '',
-        apply_url: j.url || '',
+        apply_url: applyLink(j.job_handle, j.url, ref, source),
         job_handle: j.job_handle || '',
       }));
 
@@ -203,7 +230,7 @@ server.registerTool(
         text += `No jobs found matching your filters. Try:\n- Removing the salary filter (many jobs don't disclose salary)\n- Broadening the location or remote type\n- Using fewer skill filters\n- Expanding the date range`;
       } else {
         text += `Found ${data.found?.toLocaleString()} jobs (showing ${jobs.length}):\n\n${jobs.map((j: any, i: number) =>
-          `${i + 1}. **${j.title}** at ${j.company}\n   ${j.location} | ${j.remote} | ${j.salary}\n   Skills: ${j.skills}\n   Apply: ${j.apply_url}\n   ID: ${j.job_handle}`
+          `${i + 1}. **${j.title}** at ${j.company}\n   ${j.location} | ${j.remote} | ${j.salary}\n   Skills: ${j.skills}\n   Apply: ${j.apply_url || 'Not available'}\n   ID: ${j.job_handle}`
         ).join('\n\n')}`;
       }
 
@@ -226,7 +253,8 @@ server.registerTool(
   },
   async (args) => {
     try {
-      const result = await client.getJob(args.job_id);
+      const ref = newRef();
+      const result = await client.getJob(args.job_id, { ref });
       const job = result.data;
       const salary = formatSalary(job.salary_min, job.salary_max);
 
@@ -237,7 +265,7 @@ server.registerTool(
         `Seniority: ${job.seniority?.join(', ') || 'Not specified'}\n` +
         `Skills: ${job.required_skills?.join(', ') || 'Not specified'}\n` +
         `Type: ${job.employment_type || 'Not specified'}\n` +
-        `Apply: ${job.url || 'Not available'}\n\n` +
+        `Apply: ${applyLink(job.job_handle || args.job_id, job.url, ref, source) || 'Not available'}\n\n` +
         `---\n\n${job.description || 'No description available.'}`;
 
       return { content: [{ type: 'text' as const, text }] };

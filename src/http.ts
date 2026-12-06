@@ -133,7 +133,7 @@ const handleMcp = (path: string) => async (req: Request, res: Response) => {
     apiKey = auth.apiKey;
   }
 
-  const server = createServer(apiKey);
+  const server = createServer(apiKey, path === '/chatgpt' ? 'chatgpt' : 'mcp');
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   inFlight++;
   res.on('close', () => {
