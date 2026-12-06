@@ -69,9 +69,9 @@ const TOOL_META = { securitySchemes: [{ type: 'oauth2', scopes: ['jobs:read'] }]
 // over a fixed corpus, and no tool here can modify public or third-party state.
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false, destructiveHint: false };
 
-const INSTRUCTIONS_BASE = 'JobDataLake MCP server — 1M+ enriched job listings collected from company applicant tracking systems. Tools: search_jobs (keyword/filter search with salary, skills, location, date, seniority filters), get_job (full job detail + description), get_company (company profile), find_similar_jobs (vector similarity for remote/tech jobs), get_filter_options (discover available filter values). Location supports continents (Europe, Asia, Latin America) and ISO country codes. Salary is in thousands (150 = $150k).';
+const INSTRUCTIONS_BASE = 'JobDataLake searches job listings collected directly from company career sites and applicant tracking systems. Use search_jobs to find jobs by keyword and filters (location, country, remote type, seniority, skills, salary, posting date); get_job for a job\'s full description and apply link; get_company for a company profile; find_similar_jobs for roles similar to a given job (remote and tech jobs only); get_filter_options to list valid filter values. Locations accept continents (Europe, Asia, Latin America) and ISO country codes. Salary filters take annual USD (for example 150000); many jobs do not list a salary. These tools only read job data: they cannot apply to jobs or contact anyone.';
 const INSTRUCTIONS_FREE = ' This session uses the shared free tier (500 calls/day). Use your own API key from jobdatalake.com to have calls billed to your account.';
-const INSTRUCTIONS_KEYED = ' Calls are billed to the signed-in JobDataLake account.';
+const INSTRUCTIONS_KEYED = ' Searches are billed to the signed-in JobDataLake account.';
 
 // Tool input schemas live at module scope so every server shares them. The
 // hosted HTTP entry builds a fresh server per request (it is stateless), and
