@@ -140,8 +140,10 @@ jobs:
                 root=$(post /)
                 grep -q 'jobdatalake' /tmp/mcp.out \
                   || { echo "FAIL: root MCP initialize returned $root"; head -c 400 /tmp/mcp.out; exit 1; }
+                code=$(post /mcp)
+                [ "$code" = "200" ] || { echo "FAIL: /mcp returned $code in optional mode"; head -c 400 /tmp/mcp.out; exit 1; }
                 expect_challenge /chatgpt /chatgpt
-                echo "smoke check passed: /health 200, root MCP initialize OK, /chatgpt challenges (AUTH_MODE=optional)"
+                echo "smoke check passed: /health 200, / and /mcp initialize OK, /chatgpt challenges (AUTH_MODE=optional)"
                 ;;
               required)
                 expect_challenge / ""

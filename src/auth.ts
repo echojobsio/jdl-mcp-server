@@ -174,29 +174,37 @@ export class Authenticator {
     return { kind: 'unauthorized', invalid: false };
   }
 
-  // Resolve the credential on an optional path. No credential, or the public
-  // free key, -> the free key. A token is checked exactly as on a gated path, so
-  // an expired or wrong-audience one still gets 401 invalid_token and the client
-  // refreshes instead of silently dropping to the shared quota. If introspection
-  // is down or unconfigured, the request falls back to the free key: the path
-  // promised to work without sign-in, so our outage must not break it.
+  // Resolve the credential on an optional path. The rule: anything that is not
+  // a real credential is anonymous (free key, 200), never a 401/503 -- the
+  // Claude directory refuses a "no sign-in" connector that answers 401.
+  // - No header, an empty `Bearer `, or a bearer that is not one of our access
+  //   tokens (`jdlat_...`) -> anonymous. A directory install never holds one.
+  // - A `jdlat_` token that introspection calls expired, revoked or for another
+  //   resource -> 401 invalid_token. Only a client that went through our OAuth
+  //   holds one, and it refreshes on exactly this answer; falling back to the
+  //   free key instead would move every signed-in user onto the shared quota an
+  //   hour after sign-in (access tokens live 1 h).
+  // - Introspection down, unconfigured or answering garbage -> anonymous.
+  // - X-API-Key with a user key -> that key; the public free key, a non-JDL
+  //   value, an empty value or an odd array -> anonymous (`/` ignored the
+  //   header before sign-in existed).
   async authenticateOptional(req: Request, path: string): Promise<AuthResult> {
+    const anonymous: AuthResult = { kind: 'ok', apiKey: this.freeKey };
     const authz = req.headers.authorization;
     const bearer = typeof authz === 'string' && /^bearer\s+/i.test(authz)
       ? authz.replace(/^bearer\s+/i, '').trim()
       : undefined;
-    if (bearer !== undefined) {
+    if (bearer !== undefined && bearer.startsWith('jdlat_')) {
       const r = await this.fromBearer(bearer, path);
-      return r.kind === 'unavailable' ? { kind: 'ok', apiKey: this.freeKey } : r;
+      return r.kind === 'unavailable' ? anonymous : r;
     }
     const xKey = req.headers['x-api-key'];
-    if (xKey !== undefined) {
-      const k = (Array.isArray(xKey) ? xKey[0] : xKey).trim();
-      // Before sign-in existed, `/` ignored X-API-Key; a non-JDL value keeps
-      // being ignored rather than turning into a new 401.
+    const raw = Array.isArray(xKey) ? xKey[0] : xKey;
+    if (typeof raw === 'string') {
+      const k = raw.trim();
       if (k.startsWith('jdl_') && k !== this.freeKey) return { kind: 'ok', apiKey: k };
     }
-    return { kind: 'ok', apiKey: this.freeKey };
+    return anonymous;
   }
 
   private async fromBearer(token: string, path: string): Promise<AuthResult> {

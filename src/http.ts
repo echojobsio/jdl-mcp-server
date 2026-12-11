@@ -123,7 +123,8 @@ const handleMcp = (path: string) => async (req: Request, res: Response) => {
         : await authenticator.authenticate(req, path);
     } catch (err: any) {
       console.error('auth check failed:', err?.name ?? 'error');
-      auth = isOptional ? { kind: 'ok' as const, apiKey: defaultKey } : { kind: 'unavailable' as const };
+      // Optional paths promised to work without sign-in: our bug must not 401 them.
+      auth = isOptional ? { kind: 'ok' as const, apiKey: MCP_FREE_KEY } : { kind: 'unavailable' as const };
     }
     if (auth.kind === 'unauthorized') {
       res.set('WWW-Authenticate', authConfig.challenge(path, auth.invalid));
@@ -134,8 +135,7 @@ const handleMcp = (path: string) => async (req: Request, res: Response) => {
       rpcError(res, 503, -32603, 'Sign-in is temporarily unavailable. Try again shortly.', id);
       return;
     }
-    // Anonymous on an optional path -> the same key an ungated path uses.
-    apiKey = auth.apiKey === MCP_FREE_KEY ? defaultKey : auth.apiKey;
+    apiKey = auth.apiKey;
   }
 
   const server = createServer(apiKey);
