@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import type { Request } from 'express';
 
-export type AuthMode = 'off' | 'test' | 'required';
+export type AuthMode = 'off' | 'test' | 'optional' | 'required';
 export const SCOPE = 'jobs:read';
 export const AUTHORIZATION_SERVER = 'https://api.jobdatalake.com';
 
@@ -18,8 +18,8 @@ export const AUTHORIZATION_SERVER = 'https://api.jobdatalake.com';
 export function parseAuthMode(raw: string | undefined): { mode: AuthMode; warning?: string } {
   const v = (raw ?? '').trim().toLowerCase();
   if (v === '' || v === 'off') return { mode: 'off' };
-  if (v === 'test' || v === 'required') return { mode: v };
-  return { mode: 'required', warning: `AUTH_MODE="${raw}" is not off|test|required; treating it as required` };
+  if (v === 'test' || v === 'optional' || v === 'required') return { mode: v };
+  return { mode: 'required', warning: `AUTH_MODE="${raw}" is not off|test|optional|required; treating it as required` };
 }
 
 // The paths that require a credential in each mode. `/auth-test` exists only in
@@ -30,8 +30,21 @@ export function parseAuthMode(raw: string | undefined): { mode: AuthMode; warnin
 // 2026-11-28..29 logs had ~1,450 non-Claude POSTs at `/` vs ~110 at `/mcp`.
 export function gatedPaths(mode: AuthMode): string[] {
   if (mode === 'test') return ['/auth-test', '/chatgpt'];
+  if (mode === 'optional') return ['/chatgpt'];
   if (mode === 'required') return ['/', '/mcp', '/chatgpt'];
   return [];
+}
+
+// `optional`: sign-in is used when the client brings it, never demanded. A
+// request with no credential gets the shared free key; one with a token or a
+// user key is metered on that user's key, as in `required`. Why: the Claude
+// directory listing says "No sign-in required", and Claude refuses a listed
+// connector whose server answers 401 ("set up as not requiring sign-in, but the
+// server asked for sign-in"). `required` (2026-11-29..12-11) blocked every
+// directory user that way, while `test` dropped the per-user keys of everyone
+// who had signed in. Keep `optional` until the listing's authorization is OAuth.
+export function optionalPaths(mode: AuthMode): string[] {
+  return mode === 'optional' ? ['/', '/mcp'] : [];
 }
 
 export class AuthConfig {
@@ -159,6 +172,39 @@ export class Authenticator {
 
     if (!this.cfg.introspectSecret) return { kind: 'unavailable' };
     return { kind: 'unauthorized', invalid: false };
+  }
+
+  // Resolve the credential on an optional path. The rule: anything that is not
+  // a real credential is anonymous (free key, 200), never a 401/503 -- the
+  // Claude directory refuses a "no sign-in" connector that answers 401.
+  // - No header, an empty `Bearer `, or a bearer that is not one of our access
+  //   tokens (`jdlat_...`) -> anonymous. A directory install never holds one.
+  // - A `jdlat_` token that introspection calls expired, revoked or for another
+  //   resource -> 401 invalid_token. Only a client that went through our OAuth
+  //   holds one, and it refreshes on exactly this answer; falling back to the
+  //   free key instead would move every signed-in user onto the shared quota an
+  //   hour after sign-in (access tokens live 1 h).
+  // - Introspection down, unconfigured or answering garbage -> anonymous.
+  // - X-API-Key with a user key -> that key; the public free key, a non-JDL
+  //   value, an empty value or an odd array -> anonymous (`/` ignored the
+  //   header before sign-in existed).
+  async authenticateOptional(req: Request, path: string): Promise<AuthResult> {
+    const anonymous: AuthResult = { kind: 'ok', apiKey: this.freeKey };
+    const authz = req.headers.authorization;
+    const bearer = typeof authz === 'string' && /^bearer\s+/i.test(authz)
+      ? authz.replace(/^bearer\s+/i, '').trim()
+      : undefined;
+    if (bearer !== undefined && bearer.startsWith('jdlat_')) {
+      const r = await this.fromBearer(bearer, path);
+      return r.kind === 'unavailable' ? anonymous : r;
+    }
+    const xKey = req.headers['x-api-key'];
+    const raw = Array.isArray(xKey) ? xKey[0] : xKey;
+    if (typeof raw === 'string') {
+      const k = raw.trim();
+      if (k.startsWith('jdl_') && k !== this.freeKey) return { kind: 'ok', apiKey: k };
+    }
+    return anonymous;
   }
 
   private async fromBearer(token: string, path: string): Promise<AuthResult> {

@@ -107,7 +107,7 @@ async function startMcp(env) {
   throw new Error(`server (${JSON.stringify(env)}) did not start: ${stderr}`);
 }
 
-let OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET;
+let OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET;
 
 before(async () => {
   const introPort = await listen(introspectServer);
@@ -118,13 +118,17 @@ before(async () => {
     MCP_INTROSPECT_SECRET: SECRET,
   };
   const deadPort = await freePort();
-  [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET] = await Promise.all([
+  [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET] = await Promise.all([
     startMcp({ ...common, AUTH_MODE: 'off' }),
     startMcp({ ...common, AUTH_MODE: 'test' }),
     startMcp({ ...common, AUTH_MODE: 'required' }),
     startMcp({ ...common, AUTH_MODE: 'required', MCP_INTROSPECT_SECRET: '' }),
     startMcp({ ...common, AUTH_MODE: 'required', OAUTH_INTROSPECT_URL: `http://127.0.0.1:${deadPort}/oauth/introspect` }),
     startMcp({ ...common, AUTH_MODE: 'required', MCP_INTROSPECT_SECRET: 'wrong-secret' }),
+    startMcp({ ...common, AUTH_MODE: 'optional' }),
+    startMcp({ ...common, AUTH_MODE: 'optional', OAUTH_INTROSPECT_URL: `http://127.0.0.1:${deadPort}/oauth/introspect` }),
+    startMcp({ ...common, AUTH_MODE: 'optional', JDL_API_KEY: 'jdl_owner_key' }),
+    startMcp({ ...common, AUTH_MODE: 'optional', MCP_INTROSPECT_SECRET: '' }),
   ]);
 });
 
@@ -413,10 +417,107 @@ test('required: nothing held after requests; cache bounded', async () => {
 });
 
 test('no token or key ever appears in server logs', async () => {
-  for (const srv of [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET]) {
+  for (const srv of [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET]) {
     const log = srv.stderr();
-    assert.doesNotMatch(log, /jdlat_|jdl_user_|jdl_own_key|test-introspect-secret|wrong-secret/);
+    assert.doesNotMatch(log, /jdlat_|jdl_user_|jdl_own_key|jdl_owner_key|test-introspect-secret|wrong-secret/);
   }
+});
+
+// --- AUTH_MODE=optional: sign-in used when brought, never demanded -------------
+
+test('optional: no credential at / and /mcp -> 200 on the free key, no challenge', async () => {
+  for (const path of ['/', '/mcp']) {
+    const init = await rpc(OPT.base, path, INIT);
+    assert.equal(init.status, 200, path);
+    assert.equal(init.www, null, path);
+    const r = await rpc(OPT.base, path, SEARCH);
+    assert.equal(r.status, 200, path);
+    assert.equal(lastApiKey(), MCP_FREE_KEY, path);
+  }
+  const h = await (await fetch(`${OPT.base}/health`)).json();
+  assert.equal(h.authMode, 'optional');
+});
+
+test('optional: a valid token uses the signed-in user key at / and /mcp', async () => {
+  let r = await rpc(OPT.base, '/', SEARCH, bearer('jdlat_root'));
+  assert.equal(r.status, 200);
+  assert.equal(lastApiKey(), 'jdl_user_root');
+  r = await rpc(OPT.base, '/mcp', SEARCH, bearer('jdlat_mcp'));
+  assert.equal(r.status, 200);
+  assert.equal(lastApiKey(), 'jdl_user_mcp');
+});
+
+test('optional: empty, malformed or non-JDL bearers are anonymous, never 401', async () => {
+  for (const h of [{ authorization: 'Bearer ' }, { authorization: 'Bearer' }, { authorization: 'bearer not-ours' }, { authorization: 'Basic abc' }, { Authorization: 'BEARER sk-other' }]) {
+    const r = await rpc(OPT.base, '/', SEARCH, h);
+    assert.equal(r.status, 200, JSON.stringify(h));
+    assert.equal(r.www, null, JSON.stringify(h));
+    assert.equal(lastApiKey(), MCP_FREE_KEY, JSON.stringify(h));
+  }
+});
+
+test('optional: an operator JDL_API_KEY is never spent on anonymous traffic', async () => {
+  for (const h of [{}, { authorization: 'Bearer junk' }, { 'x-api-key': '' }]) {
+    const r = await rpc(OPTOWNER.base, '/', SEARCH, h);
+    assert.equal(r.status, 200);
+    assert.equal(lastApiKey(), MCP_FREE_KEY, JSON.stringify(h));
+  }
+});
+
+test('optional: no introspection secret -> tokens fall back to anonymous, user keys still work', async () => {
+  let r = await rpc(OPTNOSECRET.base, '/', SEARCH, bearer('jdlat_root'));
+  assert.equal(r.status, 200);
+  assert.equal(lastApiKey(), MCP_FREE_KEY);
+  r = await rpc(OPTNOSECRET.base, '/mcp', SEARCH, { 'x-api-key': 'jdl_own_key' });
+  assert.equal(r.status, 200);
+  assert.equal(lastApiKey(), 'jdl_own_key');
+});
+
+test('optional: /chatgpt case and trailing-slash variants stay gated', async () => {
+  for (const p of ['/CHATGPT', '/chatgpt/', '/ChatGPT']) {
+    const r = await rpc(OPT.base, p, INIT);
+    assert.equal(r.status, 401, p);
+  }
+});
+
+test('optional: expired, unknown or wrong-audience tokens -> 401 invalid_token (client refreshes)', async () => {
+  for (const [path, t, prm] of [['/', 'jdlat_expired', PRM], ['/', 'jdlat_unknown_or_revoked', PRM], ['/', 'jdlat_mcp', PRM], ['/mcp', 'jdlat_root', `${PRM}/mcp`]]) {
+    const r = await rpc(OPT.base, path, INIT, bearer(t));
+    assert.equal(r.status, 401, `${path} ${t}`);
+    assert.equal(r.www, INVALID(prm), `${path} ${t}`);
+  }
+});
+
+test('optional: X-API-Key user key is used; free key and non-JDL values fall back to the free key', async () => {
+  let r = await rpc(OPT.base, '/', SEARCH, { 'x-api-key': 'jdl_own_key' });
+  assert.equal(r.status, 200);
+  assert.equal(lastApiKey(), 'jdl_own_key');
+  for (const k of [MCP_FREE_KEY, 'sk-something-else']) {
+    r = await rpc(OPT.base, '/', SEARCH, { 'x-api-key': k });
+    assert.equal(r.status, 200, k);
+    assert.equal(lastApiKey(), MCP_FREE_KEY, k);
+  }
+});
+
+test('optional: /chatgpt stays gated; PRM still served for / and /mcp', async () => {
+  const r = await rpc(OPT.base, '/chatgpt', INIT);
+  assert.equal(r.status, 401);
+  assert.equal(r.www, CHALLENGE(`${PRM}/chatgpt`));
+  const ok = await rpc(OPT.base, '/chatgpt', SEARCH, bearer('jdlat_chatgpt'));
+  assert.equal(ok.status, 200);
+  assert.equal(lastApiKey(), 'jdl_user_chatgpt');
+  for (const p of ['', '/mcp']) {
+    const res = await fetch(`${OPT.base}/.well-known/oauth-protected-resource${p}`);
+    assert.equal(res.status, 200, p);
+  }
+  assert.equal((await rpc(OPT.base, '/auth-test', INIT)).status, 404);
+});
+
+test('optional: introspection down -> a token falls back to the free key, never 401/503', async () => {
+  const r = await rpc(OPTDEAD.base, '/', SEARCH, bearer('jdlat_root'));
+  assert.equal(r.status, 200);
+  assert.equal(r.www, null);
+  assert.equal(lastApiKey(), MCP_FREE_KEY);
 });
 
 // --- fail closed ----------------------------------------------------------------
