@@ -133,6 +133,16 @@ jobs:
                 if [ "$mode" = "test" ]; then expect_challenge /auth-test /auth-test; fi
                 echo "smoke check passed: /health 200, root MCP initialize OK (AUTH_MODE=$mode)"
                 ;;
+              optional)
+                # Sign-in is used when brought, never demanded: anonymous
+                # initialize at the root (the Claude directory checks this),
+                # while the ChatGPT URL stays gated.
+                root=$(post /)
+                grep -q 'jobdatalake' /tmp/mcp.out \
+                  || { echo "FAIL: root MCP initialize returned $root"; head -c 400 /tmp/mcp.out; exit 1; }
+                expect_challenge /chatgpt /chatgpt
+                echo "smoke check passed: /health 200, root MCP initialize OK, /chatgpt challenges (AUTH_MODE=optional)"
+                ;;
               required)
                 expect_challenge / ""
                 expect_challenge /mcp /mcp

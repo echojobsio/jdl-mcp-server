@@ -9,7 +9,7 @@
 import { createHash } from 'node:crypto';
 import type { Request } from 'express';
 
-export type AuthMode = 'off' | 'test' | 'required';
+export type AuthMode = 'off' | 'test' | 'optional' | 'required';
 export const SCOPE = 'jobs:read';
 export const AUTHORIZATION_SERVER = 'https://api.jobdatalake.com';
 
@@ -18,8 +18,8 @@ export const AUTHORIZATION_SERVER = 'https://api.jobdatalake.com';
 export function parseAuthMode(raw: string | undefined): { mode: AuthMode; warning?: string } {
   const v = (raw ?? '').trim().toLowerCase();
   if (v === '' || v === 'off') return { mode: 'off' };
-  if (v === 'test' || v === 'required') return { mode: v };
-  return { mode: 'required', warning: `AUTH_MODE="${raw}" is not off|test|required; treating it as required` };
+  if (v === 'test' || v === 'optional' || v === 'required') return { mode: v };
+  return { mode: 'required', warning: `AUTH_MODE="${raw}" is not off|test|optional|required; treating it as required` };
 }
 
 // The paths that require a credential in each mode. `/auth-test` exists only in
@@ -30,8 +30,21 @@ export function parseAuthMode(raw: string | undefined): { mode: AuthMode; warnin
 // 2026-11-28..29 logs had ~1,450 non-Claude POSTs at `/` vs ~110 at `/mcp`.
 export function gatedPaths(mode: AuthMode): string[] {
   if (mode === 'test') return ['/auth-test', '/chatgpt'];
+  if (mode === 'optional') return ['/chatgpt'];
   if (mode === 'required') return ['/', '/mcp', '/chatgpt'];
   return [];
+}
+
+// `optional`: sign-in is used when the client brings it, never demanded. A
+// request with no credential gets the shared free key; one with a token or a
+// user key is metered on that user's key, as in `required`. Why: the Claude
+// directory listing says "No sign-in required", and Claude refuses a listed
+// connector whose server answers 401 ("set up as not requiring sign-in, but the
+// server asked for sign-in"). `required` (2026-11-29..12-11) blocked every
+// directory user that way, while `test` dropped the per-user keys of everyone
+// who had signed in. Keep `optional` until the listing's authorization is OAuth.
+export function optionalPaths(mode: AuthMode): string[] {
+  return mode === 'optional' ? ['/', '/mcp'] : [];
 }
 
 export class AuthConfig {
@@ -159,6 +172,31 @@ export class Authenticator {
 
     if (!this.cfg.introspectSecret) return { kind: 'unavailable' };
     return { kind: 'unauthorized', invalid: false };
+  }
+
+  // Resolve the credential on an optional path. No credential, or the public
+  // free key, -> the free key. A token is checked exactly as on a gated path, so
+  // an expired or wrong-audience one still gets 401 invalid_token and the client
+  // refreshes instead of silently dropping to the shared quota. If introspection
+  // is down or unconfigured, the request falls back to the free key: the path
+  // promised to work without sign-in, so our outage must not break it.
+  async authenticateOptional(req: Request, path: string): Promise<AuthResult> {
+    const authz = req.headers.authorization;
+    const bearer = typeof authz === 'string' && /^bearer\s+/i.test(authz)
+      ? authz.replace(/^bearer\s+/i, '').trim()
+      : undefined;
+    if (bearer !== undefined) {
+      const r = await this.fromBearer(bearer, path);
+      return r.kind === 'unavailable' ? { kind: 'ok', apiKey: this.freeKey } : r;
+    }
+    const xKey = req.headers['x-api-key'];
+    if (xKey !== undefined) {
+      const k = (Array.isArray(xKey) ? xKey[0] : xKey).trim();
+      // Before sign-in existed, `/` ignored X-API-Key; a non-JDL value keeps
+      // being ignored rather than turning into a new 401.
+      if (k.startsWith('jdl_') && k !== this.freeKey) return { kind: 'ok', apiKey: k };
+    }
+    return { kind: 'ok', apiKey: this.freeKey };
   }
 
   private async fromBearer(token: string, path: string): Promise<AuthResult> {

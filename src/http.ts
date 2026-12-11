@@ -16,7 +16,7 @@
 import express, { type Request, type Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createServer, MCP_FREE_KEY } from './server.js';
-import { AuthConfig, Authenticator, gatedPaths, parseAuthMode } from './auth.js';
+import { AuthConfig, Authenticator, gatedPaths, optionalPaths, parseAuthMode } from './auth.js';
 
 // --- Auth configuration (see src/auth.ts) -----------------------------------
 // AUTH_MODE=off (default) is the pre-OAuth behaviour exactly: nothing gated, no
@@ -33,6 +33,7 @@ const authConfig = new AuthConfig(
 );
 const authenticator = new Authenticator(authConfig, MCP_FREE_KEY);
 const gated = new Set(gatedPaths(authMode));
+const optional = new Set(optionalPaths(authMode));
 if (gated.size && !authConfig.introspectSecret) {
   // Fail closed: gated paths answer 503 (X-API-Key still works) until it is set.
   console.error(`AUTH_MODE=${authMode} but MCP_INTROSPECT_SECRET is unset: gated paths will return 503`);
@@ -113,13 +114,16 @@ const mcpPaths = authMode === 'test' ? ['/', '/mcp', '/auth-test', '/chatgpt'] :
 const handleMcp = (path: string) => async (req: Request, res: Response) => {
   const id = (req.body && typeof req.body === 'object' && !Array.isArray(req.body)) ? req.body.id : null;
   let apiKey = defaultKey;
-  if (gated.has(path)) {
+  if (gated.has(path) || optional.has(path)) {
+    const isOptional = optional.has(path);
     let auth;
     try {
-      auth = await authenticator.authenticate(req, path);
+      auth = isOptional
+        ? await authenticator.authenticateOptional(req, path)
+        : await authenticator.authenticate(req, path);
     } catch (err: any) {
       console.error('auth check failed:', err?.name ?? 'error');
-      auth = { kind: 'unavailable' as const };
+      auth = isOptional ? { kind: 'ok' as const, apiKey: defaultKey } : { kind: 'unavailable' as const };
     }
     if (auth.kind === 'unauthorized') {
       res.set('WWW-Authenticate', authConfig.challenge(path, auth.invalid));
@@ -130,7 +134,8 @@ const handleMcp = (path: string) => async (req: Request, res: Response) => {
       rpcError(res, 503, -32603, 'Sign-in is temporarily unavailable. Try again shortly.', id);
       return;
     }
-    apiKey = auth.apiKey;
+    // Anonymous on an optional path -> the same key an ungated path uses.
+    apiKey = auth.apiKey === MCP_FREE_KEY ? defaultKey : auth.apiKey;
   }
 
   const server = createServer(apiKey);
