@@ -110,7 +110,7 @@ async function startMcp(env) {
   throw new Error(`server (${JSON.stringify(env)}) did not start: ${stderr}`);
 }
 
-let OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE;
+let OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE, OPTNOFREEDEAD;
 
 before(async () => {
   const introPort = await listen(introspectServer);
@@ -121,7 +121,7 @@ before(async () => {
     MCP_INTROSPECT_SECRET: SECRET,
   };
   const deadPort = await freePort();
-  [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE] = await Promise.all([
+  [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE, OPTNOFREEDEAD] = await Promise.all([
     startMcp({ ...common, AUTH_MODE: 'off' }),
     startMcp({ ...common, AUTH_MODE: 'test' }),
     startMcp({ ...common, AUTH_MODE: 'required' }),
@@ -133,6 +133,7 @@ before(async () => {
     startMcp({ ...common, AUTH_MODE: 'optional', JDL_API_KEY: 'jdl_owner_key' }),
     startMcp({ ...common, AUTH_MODE: 'optional', MCP_INTROSPECT_SECRET: '' }),
     startMcp({ ...common, AUTH_MODE: 'optional', FREE_CALLS: 'off' }),
+    startMcp({ ...common, AUTH_MODE: 'optional', FREE_CALLS: 'off', OAUTH_INTROSPECT_URL: `http://127.0.0.1:${deadPort}/oauth/introspect` }),
   ]);
 });
 
@@ -601,4 +602,11 @@ test('FREE_CALLS=off: anonymous calls get the connect message and never reach th
   assert.equal(own.status, 200);
   assert.equal(lastApiKey(), 'jdl_user_root', 'signed-in users are unaffected');
   assert.equal((await rpc(OPTNOFREE.base, '/', INIT)).status, 200);
+});
+
+test('FREE_CALLS=off + introspection down: a signed-in user is not told to sign in', async () => {
+  const r = await rpc(OPTNOFREEDEAD.base, '/', SEARCH, bearer('jdlat_root'));
+  assert.equal(r.status, 200);
+  assert.ok(!toolText(r).includes(CLAUDE_CONNECT_URL));
+  assert.equal(lastApiKey(), MCP_FREE_KEY, 'falls back to the free pool as before');
 });

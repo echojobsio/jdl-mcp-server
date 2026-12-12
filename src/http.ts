@@ -145,7 +145,11 @@ const handleMcp = (path: string) => async (req: Request, res: Response) => {
     apiKey = auth.apiKey;
   }
 
-  const server = createServer(apiKey, { connectOnly: !freeCalls && apiKey === MCP_FREE_KEY });
+  // Connect-only only for callers who brought no credential at all: a
+  // signed-in user who fell back to the free key (introspection outage) must
+  // not be told to sign in.
+  const broughtCredential = req.headers.authorization !== undefined || req.headers['x-api-key'] !== undefined;
+  const server = createServer(apiKey, { connectOnly: !freeCalls && apiKey === MCP_FREE_KEY && !broughtCredential });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   inFlight++;
   res.on('close', () => {
