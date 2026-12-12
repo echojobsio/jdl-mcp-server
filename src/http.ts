@@ -145,11 +145,13 @@ const handleMcp = (path: string) => async (req: Request, res: Response) => {
     apiKey = auth.apiKey;
   }
 
-  // Connect-only only for callers who brought no credential at all: a
-  // signed-in user who fell back to the free key (introspection outage) must
-  // not be told to sign in.
-  const broughtCredential = req.headers.authorization !== undefined || req.headers['x-api-key'] !== undefined;
-  const server = createServer(apiKey, { connectOnly: !freeCalls && apiKey === MCP_FREE_KEY && !broughtCredential });
+  // A signed-in user whose token fell back to the free key (introspection
+  // outage) must not be told to sign in. Only our access tokens (`jdlat_`) fall
+  // back that way; any other header (junk, the public free key) is anonymous,
+  // so it can't be used to dodge FREE_CALLS=off.
+  const authz = req.headers.authorization;
+  const signedIn = typeof authz === 'string' && /^bearer\s+jdlat_/i.test(authz.trim());
+  const server = createServer(apiKey, { connectOnly: !freeCalls && apiKey === MCP_FREE_KEY && !signedIn });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   inFlight++;
   res.on('close', () => {

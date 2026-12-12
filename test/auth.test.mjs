@@ -88,26 +88,36 @@ async function freePort() {
 }
 
 const procs = [];
+// freePort() closes its probe socket before the child binds, so with a dozen
+// servers starting at once two can race for one port (EADDRINUSE). A child
+// that exits during startup is retried on a fresh port.
 async function startMcp(env) {
-  const port = await freePort();
-  const proc = spawn('node', ['dist/http.js'], {
-    env: {
-      PATH: process.env.PATH,
-      PORT: String(port),
-      JDL_API_KEY: '',
-      ...env,
-    },
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
-  let stderr = '';
-  proc.stderr.on('data', (c) => { stderr += c; });
-  procs.push(proc);
-  const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(`${base}/health`)).ok) return { base, stderr: () => stderr }; } catch { /* starting */ }
-    await sleep(100);
+  let lastErr = '';
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const port = await freePort();
+    const proc = spawn('node', ['dist/http.js'], {
+      env: {
+        PATH: process.env.PATH,
+        PORT: String(port),
+        JDL_API_KEY: '',
+        ...env,
+      },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    let exited = false;
+    proc.stderr.on('data', (c) => { stderr += c; });
+    proc.on('exit', () => { exited = true; });
+    procs.push(proc);
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 100 && !exited; i++) {
+      try { if ((await fetch(`${base}/health`)).ok) return { base, stderr: () => stderr }; } catch { /* starting */ }
+      await sleep(100);
+    }
+    lastErr = stderr;
+    proc.kill();
   }
-  throw new Error(`server (${JSON.stringify(env)}) did not start: ${stderr}`);
+  throw new Error(`server (${JSON.stringify(env)}) did not start: ${lastErr}`);
 }
 
 let OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE, OPTNOFREEDEAD;
@@ -609,4 +619,14 @@ test('FREE_CALLS=off + introspection down: a signed-in user is not told to sign 
   assert.equal(r.status, 200);
   assert.ok(!toolText(r).includes(CLAUDE_CONNECT_URL));
   assert.equal(lastApiKey(), MCP_FREE_KEY, 'falls back to the free pool as before');
+});
+
+test('FREE_CALLS=off: junk headers or the public free key do not unlock free searches', async () => {
+  const before = apiCalls.length;
+  for (const h of [{ authorization: 'x' }, { authorization: 'Bearer nope' }, { 'x-api-key': 'nope' }, { 'x-api-key': MCP_FREE_KEY }]) {
+    const r = await rpc(OPTNOFREE.base, '/', SEARCH, h);
+    assert.equal(r.status, 200, JSON.stringify(h));
+    assert.ok(toolText(r).includes(CLAUDE_CONNECT_URL), JSON.stringify(h));
+  }
+  assert.equal(apiCalls.length, before);
 });

@@ -52,7 +52,7 @@ function mcpWarning(isFreeMode: boolean, result: { mcpRemaining?: number; credit
   const remaining = result.mcpRemaining;
   if (remaining === undefined) return '';
   if (remaining <= 0) return `⚠️ ${DAILY_LIMIT_MESSAGE}\n\n`;
-  if (remaining <= 50) return `⚠️ ${remaining}/500 free calls remaining today. To keep searching, connect a free JobDataLake account. In Claude: ${CLAUDE_CONNECT_URL}\n\n`;
+  if (remaining <= 50) return `⚠️ ${remaining}/500 free calls remaining today. To keep searching, connect a free JobDataLake account. In Claude: ${CLAUDE_CONNECT_URL} Other apps: https://www.jobdatalake.com/register\n\n`;
   return `📊 ${remaining}/500 free calls remaining today\n\n`;
 }
 
