@@ -10,11 +10,11 @@
 // shared anonymous key counts as no key: the package can't sign in, and the API
 // refuses that key after the 2026-12 pricing cutover.
 import { StdioServerTransport } from '@modelcontextprotocol/sdk/server/stdio.js';
-import { createServer, MCP_FREE_KEY } from './server.js';
+import { createServer, INSTRUCTIONS_STDIO_NO_KEY, MCP_FREE_KEY } from './server.js';
 import { API_KEY_MESSAGE } from './client.js';
 
 const apiKey = (process.env.JDL_API_KEY ?? '').trim();
 const hasOwnKey = apiKey !== '' && apiKey !== MCP_FREE_KEY;
-const server = createServer(apiKey, { connectOnly: !hasOwnKey, connectMessage: API_KEY_MESSAGE });
+const server = createServer(apiKey, { connectOnly: !hasOwnKey, connectMessage: API_KEY_MESSAGE, connectInstructions: INSTRUCTIONS_STDIO_NO_KEY });
 const transport = new StdioServerTransport();
 await server.connect(transport);

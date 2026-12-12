@@ -69,7 +69,7 @@ const INIT = {
 // --- local fake JDL API ---------------------------------------------------------
 // Just enough of /v1/jobs, /v1/jobs/:handle and /v1/companies/:handle for the
 // tool-contract tests. Similar-job search excludes the query job, as the real
-// API does since jobdatalake#67.
+// API does since jobdatalake#67 (the self-exclusion test itself is live only).
 const FAKE_JOBS = Array.from({ length: 6 }, (_, i) => ({
   id: `${'a'.repeat(23)}${i}`,
   job_handle: `acme-software-engineer-${i}`,
@@ -316,7 +316,10 @@ test('find_similar_jobs works when given a job handle (live JDL API — soft)', 
 // Typesense filter -- `id:!=<id>` -- which Typesense rejects outright and which
 // 500'd the entire similar_to path in production until it was rolled forward.
 // This test is the end-to-end guard neither of those changes had.
-test('find_similar_jobs excludes the query job from its own results',
+// Live only: the exclusion happens in the API, so against the local fake this
+// would only test the fake's own filter. Run with JDL_LIVE_API=1.
+test('find_similar_jobs excludes the query job from its own results (live only)',
+  { skip: LIVE ? false : 'live only (JDL_LIVE_API=1): the exclusion is API-side' },
   async (t) => {
     let handles = [];
     let seedText = '';

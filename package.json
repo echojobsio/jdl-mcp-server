@@ -1,6 +1,7 @@
 {
   "name": "@jobdatalake/mcp-server",
   "version": "1.0.15",
+  "mcpName": "io.github.echojobsio/jdl-mcp-server",
   "description": "MCP server for JobDataLake — search 1M+ enriched job listings from AI tools",
   "type": "module",
   "main": "dist/index.js",

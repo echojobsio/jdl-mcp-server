@@ -23,10 +23,26 @@ const UPGRADE_PLAN = 'Builder is $50/month for 100,000 credits';
 // happened, what it costs, where to go. `body` is the API's 402 JSON when it
 // sent one: upgrade_url (the billing page, preselecting a plan for free users),
 // plan, free_topup_at (free accounts only).
+// API body values are echoed to the AI, so only trusted shapes pass: links on
+// our own site (else our constant), a capped message, a date that parses.
+const MAX_ECHO = 300;
+function ourUrl(v: unknown, fallback: string): string {
+  if (typeof v !== 'string') return fallback;
+  try {
+    const u = new URL(v.trim());
+    return u.protocol === 'https:' && u.hostname === 'www.jobdatalake.com' && !u.username && !u.password ? u.toString() : fallback;
+  } catch { return fallback; }
+}
+function isoDay(v: unknown): string {
+  if (typeof v !== 'string') return '';
+  const t = Date.parse(v);
+  return Number.isFinite(t) ? new Date(t).toISOString().slice(0, 10) : '';
+}
+
 export function outOfCreditsMessage(body: any = {}): string {
-  const url = typeof body?.upgrade_url === 'string' && body.upgrade_url ? body.upgrade_url : BILLING_URL;
+  const url = ourUrl(body?.upgrade_url, BILLING_URL);
   const plan = typeof body?.plan === 'string' ? body.plan : '';
-  const topUp = typeof body?.free_topup_at === 'string' ? body.free_topup_at.slice(0, 10) : '';
+  const topUp = isoDay(body?.free_topup_at);
   let msg = 'This JobDataLake account is out of credits, so the search did not run. Each job search uses 1 credit. ';
   if (plan && plan !== 'free') {
     msg += `This month's plan credits are used up. To keep searching, see the plan options at ${url}. `;
@@ -68,8 +84,9 @@ export const API_KEY_MESSAGE =
 // 401 from the API. The API's body may carry its own `message` and
 // `signup_url` (e.g. a retired key); use them when present.
 export function unauthorizedMessage(body: any = {}): string {
-  const message = typeof body?.message === 'string' ? body.message.trim() : '';
-  const signup = typeof body?.signup_url === 'string' ? body.signup_url.trim() : '';
+  let message = typeof body?.message === 'string' ? body.message.trim() : '';
+  if (message.length > MAX_ECHO) message = message.slice(0, MAX_ECHO).trimEnd() + '…';
+  const signup = body?.signup_url === undefined ? '' : ourUrl(body.signup_url, REGISTER_URL);
   if (message) return signup && !message.includes(signup) ? `${message} ${signup}` : message;
   if (signup) return `Sign in required. Create a free account (100 credits a month): ${signup}`;
   return `Invalid JDL API key. Create a free account (100 credits a month) and get a key at ${REGISTER_URL}`;

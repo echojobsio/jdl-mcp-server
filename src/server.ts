@@ -77,6 +77,8 @@ const READ_ONLY = { readOnlyHint: true, openWorldHint: false, destructiveHint: f
 const INSTRUCTIONS_BASE = 'JobDataLake searches job listings collected directly from company career sites and applicant tracking systems. Use search_jobs to find jobs by keyword and filters (location, country, remote type, seniority, skills, salary, posting date); get_job for a job\'s full description and apply link; get_company for a company profile; find_similar_jobs for roles similar to a given job (remote and tech jobs only); get_filter_options to list valid filter values. Locations accept continents (Europe, Asia, Latin America) and ISO country codes. Salary filters take annual USD (for example 150000); many jobs do not list a salary. These tools only read job data: they cannot apply to jobs or contact anyone.';
 const INSTRUCTIONS_FREE = ' This session has no JobDataLake account, so it runs on a limited shared allowance. Connect a free account (100 credits a month) to search on your own account.';
 const INSTRUCTIONS_CONNECT = ' Searches need a JobDataLake account (sign-in or API key); each tool explains how to set one up.';
+// stdio (npm package) can't sign in: a key in the MCP config is the only way.
+export const INSTRUCTIONS_STDIO_NO_KEY = ' Searches need a JobDataLake API key set as JDL_API_KEY in this server\'s config; each tool explains how to get one.';
 const INSTRUCTIONS_KEYED = ' Searches are billed to the signed-in JobDataLake account.';
 
 // Tool input schemas live at module scope so every server shares them. The
@@ -127,7 +129,8 @@ const getFilterOptionsShape = {
 // account) and the API is never called; initialize and tools/list still work.
 // signedIn: the caller sent one of our access tokens but fell back to the
 // anonymous key (introspection outage).
-export function createServer(apiKey: string, opts: { connectOnly?: boolean; connectMessage?: string; signedIn?: boolean } = {}): McpServer {
+// connectInstructions: replaces the connect-only instructions (stdio).
+export function createServer(apiKey: string, opts: { connectOnly?: boolean; connectMessage?: string; connectInstructions?: string; signedIn?: boolean } = {}): McpServer {
 const isFreeMode = apiKey === MCP_FREE_KEY;
 const client = new JDLClient(apiKey, { ...opts, anonymous: isFreeMode });
 const server = new McpServer({
@@ -135,7 +138,7 @@ const server = new McpServer({
   version: '1.0.0',
 }, {
   capabilities: { tools: {} },
-  instructions: INSTRUCTIONS_BASE + (opts.connectOnly ? INSTRUCTIONS_CONNECT : isFreeMode ? INSTRUCTIONS_FREE : INSTRUCTIONS_KEYED),
+  instructions: INSTRUCTIONS_BASE + (opts.connectOnly ? (opts.connectInstructions ?? INSTRUCTIONS_CONNECT) : isFreeMode ? INSTRUCTIONS_FREE : INSTRUCTIONS_KEYED),
 });
 
 // --- search_jobs ---

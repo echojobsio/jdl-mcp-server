@@ -88,6 +88,20 @@ const apiServer = http.createServer((req, res) => {
       message: 'Create a free account for 100 credits a month: jobdatalake.com/register' }));
     return;
   }
+  if (key === 'jdl_user_v2garbage') {
+    res.writeHead(402).end(JSON.stringify({ error: 'insufficient credits', plan: 'free',
+      upgrade_url: 'https://evil.example/pay', free_topup_at: 'not-a-date' }));
+    return;
+  }
+  if (key === 'jdl_user_v2lookalike') {
+    res.writeHead(402).end(JSON.stringify({ error: 'insufficient credits', plan: 'free',
+      upgrade_url: 'https://www.jobdatalake.com.evil.example/x', free_topup_at: 42 }));
+    return;
+  }
+  if (key === 'jdl_user_garbage401') {
+    res.writeHead(401).end(JSON.stringify({ error: 'x', message: 'A'.repeat(1000), signup_url: 'javascript:alert(1)' }));
+    return;
+  }
   if (key === 'jdl_user_bad') { res.writeHead(401).end('{"error":"invalid api key"}'); return; }
   if (key === MCP_FREE_KEY && req.url.includes('RETIRED')) {
     res.writeHead(401).end(JSON.stringify({ error: 'sign in required', signup_url: 'https://www.jobdatalake.com/register',
@@ -353,6 +367,23 @@ test('401 with a body: the API message and signup_url are passed through', async
   const r = await rpc(OPT.base, '/', SEARCH, { 'x-api-key': 'jdl_user_retired' });
   assert.equal(r.json?.result?.isError, true);
   assert.equal(toolText(r), 'Error: Create a free account for 100 credits a month: jobdatalake.com/register https://www.jobdatalake.com/register');
+});
+
+test('402 garbage values: foreign or look-alike links fall back to our billing page; bad dates are omitted', async () => {
+  for (const k of ['jdl_user_v2garbage', 'jdl_user_v2lookalike']) {
+    const text = toolText(await rpc(OPT.base, '/', SEARCH, { 'x-api-key': k }));
+    assert.ok(text.includes('upgrade at https://www.jobdatalake.com/dashboard/billing ('), `${k}: ${text}`);
+    assert.doesNotMatch(text, /evil|top-up is due|Invalid Date|not-a-date/, k);
+  }
+});
+
+test('401 garbage values: message capped at 300 chars, foreign signup_url replaced by ours', async () => {
+  const text = toolText(await rpc(OPT.base, '/', SEARCH, { 'x-api-key': 'jdl_user_garbage401' }));
+  assert.ok(text.length < 400, `length ${text.length}`);
+  assert.ok(text.includes('A'.repeat(300) + '…'));
+  assert.ok(!text.includes('A'.repeat(301)));
+  assert.doesNotMatch(text, /javascript:/);
+  assert.ok(text.endsWith(' https://www.jobdatalake.com/register'), text.slice(-80));
 });
 
 test('401 without a message: invalid key, with the free plan and register link', async () => {
@@ -761,6 +792,8 @@ test('stdio without JDL_API_KEY: tools list, every tool returns the API-key mess
     try {
       assert.equal(s.init.result?.serverInfo?.name, 'jobdatalake');
       assert.doesNotMatch(s.init.result?.instructions ?? '', /\b500\b|no signup/i);
+      assert.match(s.init.result?.instructions ?? '', /JDL_API_KEY/);
+      assert.doesNotMatch(s.init.result?.instructions ?? '', /sign-in|sign in/i, 'stdio cannot sign in');
       const list = await s.send(LIST);
       assert.equal(list.result?.tools?.length, 5, `tools/list with key=${JSON.stringify(key)}`);
       const before = apiCalls.length;
