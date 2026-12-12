@@ -5,7 +5,7 @@
 // serve both local (Claude Desktop/CLI) and hosted (ChatGPT/Claude directory) use.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { BILLING_URL, JDLClient } from './client.js';
+import { BILLING_URL, DAILY_LIMIT_MESSAGE, JDLClient } from './client.js';
 
 // The public shared key (500 calls/day, counted per client IP by the API). Used
 // by the npm package when JDL_API_KEY is unset and by the hosted server for
@@ -51,7 +51,7 @@ function mcpWarning(isFreeMode: boolean, result: { mcpRemaining?: number; credit
   }
   const remaining = result.mcpRemaining;
   if (remaining === undefined) return '';
-  if (remaining <= 0) return '⚠️ Daily free limit reached. Sign up free at jobdatalake.com for your own API key (1,000 credits included)\n\n';
+  if (remaining <= 0) return `⚠️ ${DAILY_LIMIT_MESSAGE}\n\n`;
   if (remaining <= 50) return `⚠️ ${remaining}/500 free calls remaining today. Sign up free at jobdatalake.com for your own API key\n\n`;
   return `📊 ${remaining}/500 free calls remaining today\n\n`;
 }
@@ -117,8 +117,8 @@ const getFilterOptionsShape = {
 // request with the key that request resolved to (a signed-in user's connector
 // key, their own X-API-Key, or the free key), so nothing key-related lives at
 // module scope and one user's key can never serve another user's request.
-export function createServer(apiKey: string): McpServer {
-const client = new JDLClient(apiKey);
+export function createServer(apiKey: string, opts: { connectOnly?: boolean } = {}): McpServer {
+const client = new JDLClient(apiKey, opts);
 const isFreeMode = apiKey === MCP_FREE_KEY;
 const server = new McpServer({
   name: 'jobdatalake',

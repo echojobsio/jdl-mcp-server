@@ -43,6 +43,11 @@ if (gated.size && !authConfig.introspectSecret) {
 // service, else the shared free key -- as before OAuth.
 const defaultKey = process.env.JDL_API_KEY || MCP_FREE_KEY;
 
+// FREE_CALLS=off: anonymous callers get no free searches; every tool answers
+// with how to connect an account (client.ts CONNECT_MESSAGE). Default on.
+// A Cloud Run env change; undo is removing it.
+const freeCalls = (process.env.FREE_CALLS ?? '').trim().toLowerCase() !== 'off';
+
 const app = express();
 app.use(express.json());
 
@@ -67,6 +72,7 @@ app.get('/health', (_req: Request, res: Response) => {
   res.json({
     status: 'ok',
     authMode,
+    freeCalls,
     inFlight,
     authCacheEntries: authenticator.cache.size,
     heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
@@ -79,7 +85,7 @@ app.get('/health', (_req: Request, res: Response) => {
 // that URL as its `resource`. Not served when auth is off, so an `off` revision
 // looks exactly like the pre-OAuth server to clients that probe for it.
 if (authMode !== 'off') {
-  for (const path of ['/', '/mcp', '/auth-test', '/chatgpt']) {
+  for (const path of ['/', '/mcp', '/auth-test', '/chatgpt', '/claude']) {
     const prmPath = `/.well-known/oauth-protected-resource${path === '/' ? '' : path}`;
     app.get(prmPath, (_req: Request, res: Response) => {
       res.set('Cache-Control', 'public, max-age=300').json(authConfig.prmBody(path));
@@ -106,7 +112,8 @@ function rpcError(res: Response, status: number, code: number, message: string, 
 // server; stateless transports ignore it, so those clients just keep working.
 // `/chatgpt` is served in every mode: with AUTH_MODE=off (the rollback) the
 // ChatGPT app keeps working, just without sign-in, instead of getting a 404.
-const mcpPaths = authMode === 'test' ? ['/', '/mcp', '/auth-test', '/chatgpt'] : ['/', '/mcp', '/chatgpt'];
+// Same for `/claude`.
+const mcpPaths = authMode === 'test' ? ['/', '/mcp', '/auth-test', '/chatgpt', '/claude'] : ['/', '/mcp', '/chatgpt', '/claude'];
 
 // The route's own path, not req.path: Express matches routes case-insensitively
 // and ignores a trailing slash, so req.path could be "/MCP" or "/mcp/" and miss
@@ -138,7 +145,7 @@ const handleMcp = (path: string) => async (req: Request, res: Response) => {
     apiKey = auth.apiKey;
   }
 
-  const server = createServer(apiKey);
+  const server = createServer(apiKey, { connectOnly: !freeCalls && apiKey === MCP_FREE_KEY });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   inFlight++;
   res.on('close', () => {

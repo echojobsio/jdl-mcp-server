@@ -28,10 +28,13 @@ export function parseAuthMode(raw: string | undefined): { mode: AuthMode; warnin
 // ship with sign-in while `/` (the current Claude listing) and `/mcp` (Codex and
 // scripts) stay open until `required`. Most non-Claude clients actually use `/`:
 // 2026-11-28..29 logs had ~1,450 non-Claude POSTs at `/` vs ~110 at `/mcp`.
+// `/claude` is the same for Claude: the address our one-click install link
+// (client.ts CLAUDE_CONNECT_URL) adds as a custom connector with sign-in, since
+// the directory listing on `/` can't sign in.
 export function gatedPaths(mode: AuthMode): string[] {
-  if (mode === 'test') return ['/auth-test', '/chatgpt'];
-  if (mode === 'optional') return ['/chatgpt'];
-  if (mode === 'required') return ['/', '/mcp', '/chatgpt'];
+  if (mode === 'test') return ['/auth-test', '/chatgpt', '/claude'];
+  if (mode === 'optional') return ['/chatgpt', '/claude'];
+  if (mode === 'required') return ['/', '/mcp', '/chatgpt', '/claude'];
   return [];
 }
 
