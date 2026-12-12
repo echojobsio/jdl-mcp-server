@@ -150,7 +150,9 @@ const handleMcp = (path: string) => async (req: Request, res: Response) => {
   // back that way; any other header (junk, the public free key) is anonymous,
   // so it can't be used to dodge FREE_CALLS=off.
   const authz = req.headers.authorization;
-  const signedIn = typeof authz === 'string' && /^bearer\s+jdlat_/i.test(authz.trim());
+  // Same rule as authenticateOptional: "Bearer" ignores case, the token prefix doesn't.
+  const signedIn = typeof authz === 'string' && /^bearer\s+/i.test(authz)
+    && authz.replace(/^bearer\s+/i, '').trim().startsWith('jdlat_');
   const server = createServer(apiKey, { connectOnly: !freeCalls && apiKey === MCP_FREE_KEY && !signedIn });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   inFlight++;

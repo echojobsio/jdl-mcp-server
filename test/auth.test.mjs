@@ -623,7 +623,7 @@ test('FREE_CALLS=off + introspection down: a signed-in user is not told to sign 
 
 test('FREE_CALLS=off: junk headers or the public free key do not unlock free searches', async () => {
   const before = apiCalls.length;
-  for (const h of [{ authorization: 'x' }, { authorization: 'Bearer nope' }, { 'x-api-key': 'nope' }, { 'x-api-key': MCP_FREE_KEY }]) {
+  for (const h of [{ authorization: 'x' }, { authorization: 'Bearer nope' }, { authorization: 'Bearer JDLAT_x' }, { 'x-api-key': 'nope' }, { 'x-api-key': MCP_FREE_KEY }]) {
     const r = await rpc(OPTNOFREE.base, '/', SEARCH, h);
     assert.equal(r.status, 200, JSON.stringify(h));
     assert.ok(toolText(r).includes(CLAUDE_CONNECT_URL), JSON.stringify(h));
