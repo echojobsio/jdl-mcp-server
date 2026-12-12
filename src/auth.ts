@@ -39,7 +39,7 @@ export function gatedPaths(mode: AuthMode): string[] {
 }
 
 // `optional`: sign-in is used when the client brings it, never demanded. A
-// request with no credential gets the shared free key; one with a token or a
+// request with no credential gets the shared anonymous key; one with a token or a
 // user key is metered on that user's key, as in `required`. Why: the Claude
 // directory listing says "No sign-in required", and Claude refuses a listed
 // connector whose server answers 401 ("set up as not requiring sign-in, but the
@@ -164,7 +164,7 @@ export class Authenticator {
     if (bearer !== undefined) return this.fromBearer(bearer, path);
 
     // A user's own JDL API key (npm/Cursor/scripts) skips OAuth; the API meters
-    // it as usual. The public free key is not a credential: accepting it here
+    // it as usual. The public anonymous key is not a credential: accepting it here
     // would let anyone skip sign-in on a gated path.
     const xKey = req.headers['x-api-key'];
     if (xKey !== undefined) {
@@ -178,17 +178,17 @@ export class Authenticator {
   }
 
   // Resolve the credential on an optional path. The rule: anything that is not
-  // a real credential is anonymous (free key, 200), never a 401/503 -- the
+  // a real credential is anonymous (shared anonymous key, 200), never a 401/503 -- the
   // Claude directory refuses a "no sign-in" connector that answers 401.
   // - No header, an empty `Bearer `, or a bearer that is not one of our access
   //   tokens (`jdlat_...`) -> anonymous. A directory install never holds one.
   // - A `jdlat_` token that introspection calls expired, revoked or for another
   //   resource -> 401 invalid_token. Only a client that went through our OAuth
   //   holds one, and it refreshes on exactly this answer; falling back to the
-  //   free key instead would move every signed-in user onto the shared quota an
+  //   anonymous key instead would move every signed-in user onto the shared quota an
   //   hour after sign-in (access tokens live 1 h).
   // - Introspection down, unconfigured or answering garbage -> anonymous.
-  // - X-API-Key with a user key -> that key; the public free key, a non-JDL
+  // - X-API-Key with a user key -> that key; the public anonymous key, a non-JDL
   //   value, an empty value or an odd array -> anonymous (`/` ignored the
   //   header before sign-in existed).
   async authenticateOptional(req: Request, path: string): Promise<AuthResult> {

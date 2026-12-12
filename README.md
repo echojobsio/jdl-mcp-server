@@ -2,55 +2,12 @@
 
 Search **1,000,000+ enriched job listings** from 20,000+ companies directly from Claude, Cursor, Windsurf, or any MCP-compatible AI tool.
 
-**Free to start.** The npm package needs no signup (500 calls/day). The hosted connector at `https://mcp.jobdatalake.com/` asks you to sign in with a free JobDataLake account (Google or email; 1,000 credits on sign-up).
+**Free to start.** Every search runs on a JobDataLake account. A free account (Google or email) includes 100 credits a month, and 1 credit is one job search. The hosted connector signs you in; the npm package takes your API key.
 
 ## Quick Start
 
-Add to your Claude Code or Claude Desktop MCP config:
-
-```json
-{
-  "mcpServers": {
-    "jobdatalake": {
-      "command": "npx",
-      "args": ["-y", "@jobdatalake/mcp-server"]
-    }
-  }
-}
-```
-
-That's it. No API key needed. Then ask:
-
-> "Find me remote senior React jobs paying over $150k"
-
-> "Entry level data science jobs posted this week"
-
-> "Jobs at Anthropic paying over $200k"
-
-### Hosted connector (Claude, ChatGPT)
-
-Add `https://mcp.jobdatalake.com/` as a custom connector. The first call opens a JobDataLake sign-in; calls are then billed to your account's credits.
-
-### Apps that can't sign in (scripts, Codex, Cursor)
-
-The hosted server requires sign-in. If your client can't complete it, send your own API key ([free at jobdatalake.com](https://www.jobdatalake.com/register), 1,000 credits) as a header:
-
-```json
-{
-  "mcpServers": {
-    "jobdatalake": {
-      "url": "https://mcp.jobdatalake.com/mcp",
-      "headers": { "X-API-Key": "jdl_your_key_here" }
-    }
-  }
-}
-```
-
-Or use the npm package below, which needs no sign-in.
-
-### Use your own API key
-
-Sign up at [jobdatalake.com](https://www.jobdatalake.com) for your own API key, then add it:
+1. Create a free account at [jobdatalake.com/register](https://www.jobdatalake.com/register) and copy your API key.
+2. Add it to your Claude Code or Claude Desktop MCP config:
 
 ```json
 {
@@ -65,6 +22,35 @@ Sign up at [jobdatalake.com](https://www.jobdatalake.com) for your own API key, 
   }
 }
 ```
+
+Without `JDL_API_KEY` the server still starts and lists its tools, but every tool replies with how to get a key. Then ask:
+
+> "Find me remote senior React jobs paying over $150k"
+
+> "Entry level data science jobs posted this week"
+
+> "Jobs at Anthropic paying over $200k"
+
+### Hosted connector (Claude, ChatGPT)
+
+In Claude, use the [one-click link](https://claude.ai/customize/connectors?modal=add-custom-connector&connectorName=JobDataLake&connectorUrl=https%3A%2F%2Fmcp.jobdatalake.com%2Fclaude) (it adds `https://mcp.jobdatalake.com/claude`; click Add, then sign in). In ChatGPT, use the JobDataLake app. Searches then use your account's credits. Without a signed-in account, the tools reply with how to connect one.
+
+### Apps that can't sign in (scripts, Codex, Cursor)
+
+Searches on the hosted server need an account. If your client can't complete the sign-in, send your own API key ([free account at jobdatalake.com](https://www.jobdatalake.com/register), 100 credits a month) as a header:
+
+```json
+{
+  "mcpServers": {
+    "jobdatalake": {
+      "url": "https://mcp.jobdatalake.com/mcp",
+      "headers": { "X-API-Key": "jdl_your_key_here" }
+    }
+  }
+}
+```
+
+Or run the npm package locally with `JDL_API_KEY` set (Quick Start above).
 
 ## Tools
 
@@ -99,19 +85,14 @@ Find jobs similar to a given listing using AI vector similarity. Available for r
 
 ## Pricing
 
-**npm package without a key:** 500 calls/day, resets daily.
+Every call uses your account's credits, whether you sign in (hosted connector) or send an API key (npm package, scripts). 1 credit = 1 job search.
 
-**Hosted connector:** sign in; calls use your account's credits.
+- Free: 100 credits a month
+- Builder: $50/month for 100,000 credits
+- Growth: $200/month for 1,000,000 credits
+- Enterprise: [talk to us](mailto:mg@jobdatalake.com)
 
-**With your own API key:**
-- Free: 1,000 credits on signup
-- Starter: 100,000 credits — $50
-- Growth: 1,000,000 credits — $200
-- Business: 4,000,000 credits — $400
-
-Prices exclude tax.
-
-Credits never expire. [Get your API key](https://www.jobdatalake.com).
+Monthly plans, cancel anytime. Prices exclude tax. Plans and upgrades: [jobdatalake.com/dashboard/billing](https://www.jobdatalake.com/dashboard/billing).
 
 ## Data
 

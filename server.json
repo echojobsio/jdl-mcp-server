@@ -8,21 +8,21 @@
     "url": "https://github.com/echojobsio/jdl-mcp-server",
     "source": "github"
   },
-  "version": "1.0.14",
+  "version": "1.0.15",
   "packages": [
     {
       "registryType": "npm",
       "registryBaseUrl": "https://registry.npmjs.org",
       "identifier": "@jobdatalake/mcp-server",
-      "version": "1.0.14",
+      "version": "1.0.15",
       "transport": {
         "type": "stdio"
       },
       "environmentVariables": [
         {
           "name": "JDL_API_KEY",
-          "description": "Optional JobDataLake API key; calls are billed to your account's credits. Without it, 500 free calls/day are shared. Get one at https://www.jobdatalake.com/register",
-          "isRequired": false,
+          "description": "Your JobDataLake API key; calls use your account's credits. A free account includes 100 credits a month: https://www.jobdatalake.com/register. Without it the tools only explain how to get one.",
+          "isRequired": true,
           "isSecret": true
         }
       ]

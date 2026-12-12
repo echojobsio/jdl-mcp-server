@@ -7,11 +7,22 @@
 // Claude (root 404). That regression shipped once (hotfix PR #5); this test
 // exists so it can't ship again.
 //
+// By default the server talks to a LOCAL fake JDL API (below), so the suite
+// never touches production and never depends on a quota. The tool-contract
+// tests ("live — soft") then run against the fake's fixed data.
+// JDL_LIVE_API=1 runs the same suite against the real API instead, on your own
+// JDL_API_KEY (required: the shared anonymous key is refused after the 2026-12
+// pricing cutover). Never set in CI.
+//
 // Run: npm test   (which builds first, then `node --test test/`)
 import { test, before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import { spawn } from 'node:child_process';
+import http from 'node:http';
 import { setTimeout as sleep } from 'node:timers/promises';
+import { MCP_FREE_KEY } from '../dist/server.js';
+
+const LIVE = process.env.JDL_LIVE_API === '1';
 
 const PORT = Number(process.env.TEST_PORT || 8090);
 const BASE = `http://127.0.0.1:${PORT}`;
@@ -55,11 +66,85 @@ const INIT = {
   params: { protocolVersion: '2025-06-18', capabilities: {}, clientInfo: { name: 'test', version: '1' } },
 };
 
+// --- local fake JDL API ---------------------------------------------------------
+// Just enough of /v1/jobs, /v1/jobs/:handle and /v1/companies/:handle for the
+// tool-contract tests. Similar-job search excludes the query job, as the real
+// API does since jobdatalake#67.
+const FAKE_JOBS = Array.from({ length: 6 }, (_, i) => ({
+  id: `${'a'.repeat(23)}${i}`,
+  job_handle: `acme-software-engineer-${i}`,
+  title: `Software Engineer ${i}`,
+  company_name: 'Acme',
+  locations: ['Remote'],
+  remote_type: 'fully_remote',
+  salary_min_usd: 150, salary_max_usd: 200,
+  salary_min: 150, salary_max: 200,
+  seniority: ['Senior'],
+  required_skills: ['Go', 'TypeScript'],
+  employment_type: 'full_time',
+  url: `https://jobs.example.com/acme/${i}`,
+  description: 'Location: this prose line must not satisfy the header check.',
+  posted_at: 1765000000000,
+}));
+const FACETS = {
+  seniority: [{ value: 'Senior', count: 120 }, { value: 'Mid Level', count: 80 }],
+  job_function: [{ value: 'eng', count: 150 }, { value: 'data', count: 40 }],
+  remote_type: [{ value: 'fully_remote', count: 90 }, { value: 'hybrid', count: 60 }],
+  employment_type: [{ value: 'full_time', count: 180 }, { value: 'contract', count: 20 }],
+  required_skills: [{ value: 'Python', count: 70 }, { value: 'Go', count: 30 }],
+};
+
+function fakeApi(req, res) {
+  const url = new URL(req.url, 'http://fake');
+  const key = req.headers['x-api-key'];
+  const send = (status, body) => { res.writeHead(status, { 'content-type': 'application/json' }).end(JSON.stringify(body)); };
+  if (!key) return send(401, { error: 'missing api key' });
+  if (key === MCP_FREE_KEY) res.setHeader('X-MCP-Remaining', '499');
+  const q = url.searchParams;
+  if (url.pathname === '/v1/jobs') {
+    const perPage = Number(q.get('per_page') ?? 20);
+    if (q.get('facets') !== null) {
+      const facets = Object.fromEntries(q.get('facets').split(',').filter((f) => FACETS[f]).map((f) => [f, FACETS[f]]));
+      return send(200, { found: 200, jobs: [], facets });
+    }
+    if (q.get('similar_to')) {
+      if (!FAKE_JOBS.some((j) => j.id === q.get('similar_to'))) return send(400, { error: 'job has no embedding' });
+      const jobs = FAKE_JOBS.filter((j) => j.id !== q.get('similar_to')).slice(0, perPage).map((j) => ({ ...j, vector_score: 0.9 }));
+      return send(200, { found: jobs.length, jobs });
+    }
+    if ((q.get('q') ?? '').includes('zzzqq')) return send(200, { found: 0, jobs: [] });
+    return send(200, { found: 224511, jobs: FAKE_JOBS.slice(0, Math.min(perPage, FAKE_JOBS.length)) });
+  }
+  const job = url.pathname.match(/^\/v1\/jobs\/(.+)$/);
+  if (job) {
+    const j = FAKE_JOBS.find((x) => x.job_handle === decodeURIComponent(job[1]));
+    return j ? send(200, j) : send(404, { error: 'job not found' });
+  }
+  const company = url.pathname.match(/^\/v1\/companies\/(.+)$/);
+  if (company) {
+    if (decodeURIComponent(company[1]) !== 'stripe.com') return send(404, { error: 'company not found' });
+    return send(200, { name: 'Stripe', domain: 'stripe.com', industry: ['Fintech'], job_count: 42, career_url: 'https://stripe.com/jobs' });
+  }
+  send(404, { error: 'not found' });
+}
+const fake = http.createServer(fakeApi);
+
 before(async () => {
+  let env;
+  if (LIVE) {
+    if (!process.env.JDL_API_KEY) throw new Error('JDL_LIVE_API=1 needs your own JDL_API_KEY');
+    env = { ...process.env, PORT: String(PORT), AUTH_MODE: 'off' };
+  } else {
+    await new Promise((r) => fake.listen(0, '127.0.0.1', r));
+    env = {
+      PATH: process.env.PATH, PORT: String(PORT), AUTH_MODE: 'off', JDL_API_KEY: '',
+      JDL_API_BASE_URL: `http://127.0.0.1:${fake.address().port}`,
+    };
+  }
   server = spawn('node', ['dist/http.js'], {
     // AUTH_MODE pinned to off: this suite is the "today's behaviour" baseline.
     // The gated modes are covered by test/auth.test.mjs against local fakes.
-    env: { ...process.env, PORT: String(PORT), AUTH_MODE: 'off' },
+    env,
     stdio: 'ignore',
   });
   for (let i = 0; i < 100; i++) {
@@ -72,7 +157,7 @@ before(async () => {
   throw new Error('server did not become healthy in time');
 });
 
-after(() => { server?.kill(); });
+after(() => { server?.kill(); fake.close(); });
 
 test('GET /health returns 200 {status:ok}', async () => {
   const r = await fetch(`${BASE}/health`);
@@ -286,26 +371,24 @@ test('find_similar_jobs excludes the query job from its own results',
 // tests below actually invoke each tool and assert on what comes back.
 // ---------------------------------------------------------------------------
 
-// Open one session and reuse it. Each call costs a free-tier API request
-// (500/day, shared), so the suite should not open a session per assertion.
+// Open one session and reuse it. In live mode each call costs a credit, so the
+// suite should not open a session per assertion.
 async function session() {
   const { sid } = await rpc('/', INIT);
   await rpc('/', { jsonrpc: '2.0', method: 'notifications/initialized' }, sid);
   return sid;
 }
 
-// The hosted server runs on the shared free key (500 calls/day, counted per
-// client IP) whenever JDL_API_KEY is unset -- which is the case in CI. A run
-// that exhausts the quota must SKIP, not fail: a red `build` blocks the
-// CircleCI deploy job, and "we ran out of API calls" is not a code regression.
-// Set JDL_API_KEY in the CircleCI project to remove the ceiling entirely.
+// Live mode only (JDL_LIVE_API=1): a run that exhausts the quota must SKIP,
+// not fail -- "we ran out of API calls" is not a code regression. CI uses the
+// local fake API and never reaches this.
 // Uses t.skip(), NOT t.diagnostic() + return. `return` counts the test as a
 // PASS: a run where every live assertion bailed reported "pass 32, skipped 0",
 // indistinguishable from one where they all genuinely asserted -- and
 // deploy_to_production proceeds on that. t.skip() reports it as skipped.
 function skipIfQuotaExhausted(t, r) {
-  if (QUOTA_EXHAUSTED.test(r.text ?? '') || QUOTA_EXHAUSTED.test(r.raw ?? '')) {
-    t.skip('JDL free-tier quota exhausted for this IP');
+  if (LIVE && (QUOTA_EXHAUSTED.test(r.text ?? '') || QUOTA_EXHAUSTED.test(r.raw ?? ''))) {
+    t.skip('JDL quota exhausted');
     return true;
   }
   return false;
@@ -313,15 +396,17 @@ function skipIfQuotaExhausted(t, r) {
 
 // Same, for a bare response string (seed searches).
 function skipIfQuotaText(t, text) {
-  if (QUOTA_EXHAUSTED.test(text ?? '')) {
-    t.skip('JDL free-tier quota exhausted for this IP');
+  if (LIVE && QUOTA_EXHAUSTED.test(text ?? '')) {
+    t.skip('JDL quota exhausted');
     return true;
   }
   return false;
 }
 
 // A live call failed for an environmental reason (network/DNS/server down).
+// Against the local fake there is no environment to blame: rethrow.
 function skipEnv(t, err) {
+  if (!LIVE) throw err;
   t.skip(`live API unavailable: ${err.message}`);
 }
 
@@ -329,7 +414,7 @@ function skipEnv(t, err) {
 // Deliberately anchored to the banner's own wording rather than "everything up
 // to the first newline": an earlier version of this helper swallowed the first
 // line of real output too, because the banner used to run into the content.
-const BANNER = /^\s*[\u{1F4CA}\u{26A0}\uFE0F]+[^\n]*(free calls remaining today|Daily free limit reached)[^\n]*\n*/u;
+const BANNER = /^\s*[\u{1F4CA}\u{26A0}\uFE0F]+[^\n]*(free calls left today|Daily free limit reached)[^\n]*\n*/u;
 function stripBanner(text) {
   return text.replace(BANNER, '').trim();
 }
@@ -578,9 +663,9 @@ test('handles from search_jobs are accepted by get_job and find_similar_jobs (li
   }
 });
 
-// The free-tier banner is prepended to every response in free mode, and
-// production runs in free mode (no JDL_API_KEY on the Cloud Run service). It
-// must not run into the content: before this was fixed, every response read
+// The anonymous banner is prepended to every response on the shared anonymous
+// key (hosted server while FREE_CALLS is not off; the fake API sends the
+// X-MCP-Remaining header for it). It must not run into the content: before this was fixed, every response read
 // "...free calls remaining todayFound 224,511 jobs (showing 1)".
 test('the free-tier banner is separated from the response body (live — soft)', async (t) => {
   let sid;
@@ -590,11 +675,11 @@ test('the free-tier banner is separated from the response body (live — soft)',
   const r = await callTool(sid, 'search_jobs', { query: 'engineer', per_page: 1 });
   if (skipIfQuotaExhausted(t, r)) return;
   assert.ok(!r.isError, `search_jobs errored: ${r.text}`);
-  if (!/free calls remaining|Daily free limit/.test(r.raw)) {
+  if (!/free calls left today|Daily free limit/.test(r.raw)) {
     t.skip('not in free mode — no banner to separate');
     return;
   }
-  assert.match(r.raw, /(remaining today|jobdatalake\.com)\s*\n/,
+  assert.match(r.raw, /(left today without an account|jobdatalake\.com\/register)\s*\n/,
     `banner runs into the body:\n${JSON.stringify(r.raw.slice(0, 160))}`);
   // And the body must survive intact rather than being glued to the banner.
   assert.match(r.text, /^Found [\d,]+ jobs/,

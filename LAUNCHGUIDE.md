@@ -4,10 +4,10 @@
 Search 1M+ enriched job listings from 20,000+ companies. Free to start.
 
 ## Description
-JobDataLake MCP server gives AI agents access to over 1 million enriched job listings from 20,000+ companies across 40+ ATS platforms, updated hourly. Every job is enriched with normalized skills, seniority level, job function, salary range (USD), remote type, and location data. The npm package includes 500 calls/day with no signup; the remote server asks users to sign in with a free JobDataLake account (1,000 credits on sign-up).
+JobDataLake MCP server gives AI agents access to over 1 million enriched job listings from 20,000+ companies across 40+ ATS platforms, updated hourly. Every job is enriched with normalized skills, seniority level, job function, salary range (USD), remote type, and location data. Searches run on a JobDataLake account: the remote server signs users in, and the npm package takes the user's API key. A free account includes 100 credits a month; paid plans start at $50/month for 100,000 credits.
 
 ## Setup Requirements
-- `JDL_API_KEY` (optional): API key; calls are billed to your account's credits. Without a key, 500 free calls/day are included. Get a key at https://www.jobdatalake.com/register
+- `JDL_API_KEY` (required for the npm package): your API key; calls use your account's credits. A free account includes 100 credits a month. Get a key at https://www.jobdatalake.com/register
 
 ## Category
 Data & Analytics
@@ -23,7 +23,7 @@ Data & Analytics
 - Location supports continents (Europe, Asia, Latin America), countries, and cities
 - Salary normalized to USD for easy comparison
 - Updated hourly from 20,000+ company career pages
-- Free: 500 calls/day via npm with no signup; the remote server needs a free account (1,000 credits)
+- Free account: 100 credits a month (1 credit = 1 job search), via sign-in or API key
 
 ## Getting Started
 - "Find me remote Python jobs paying over $150k"

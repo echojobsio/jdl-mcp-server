@@ -35,8 +35,9 @@ jobs:
           # legacy /sse retired (410), all five tools, find_similar_jobs by job
           # handle, and the OAuth gate in every AUTH_MODE (test/auth.test.mjs,
           # against local fake API + introspection servers).
-          # The live-API checks go soft on network failure so a JDL blip cannot
-          # redden an unrelated build.
+          # Every suite runs against a local fake JDL API: CI never calls the
+          # production API and needs no key (JDL_LIVE_API=1 is a manual,
+          # local-only run on your own JDL_API_KEY).
           name: Build and run integration tests
           command: npm test
 
