@@ -13,6 +13,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { MCP_FREE_KEY } from '../dist/server.js';
+import { CLAUDE_CONNECT_URL } from '../dist/client.js';
 
 const SECRET = 'test-introspect-secret';
 const PUB = 'https://mcp.jobdatalake.com';
@@ -27,6 +28,7 @@ const TOKENS = {
   jdlat_mcp: { aud: `${PUB}/mcp`, api_key: 'jdl_user_mcp' },
   jdlat_authtest: { aud: `${PUB}/auth-test`, api_key: 'jdl_user_authtest' },
   jdlat_chatgpt: { aud: `${PUB}/chatgpt`, api_key: 'jdl_user_chatgpt' },
+  jdlat_claude: { aud: `${PUB}/claude`, api_key: 'jdl_user_claude' },
   jdlat_low: { aud: `${PUB}/chatgpt`, api_key: 'jdl_user_low' },
   jdlat_broke: { aud: `${PUB}/chatgpt`, api_key: 'jdl_user_broke' },
   jdlat_array_aud: { aud: ['https://elsewhere.example', `${PUB}/`], api_key: 'jdl_user_array' },
@@ -64,6 +66,7 @@ const apiServer = http.createServer((req, res) => {
   const key = req.headers['x-api-key'];
   apiCalls.push({ path: req.url, key, authorization: req.headers.authorization });
   res.setHeader('content-type', 'application/json');
+  if (key === MCP_FREE_KEY && req.url.includes('EXHAUSTED')) { res.writeHead(429).end('{"error":"Daily limit reached"}'); return; }
   if (key === MCP_FREE_KEY) res.setHeader('X-MCP-Remaining', '499');
   if (key === 'jdl_user_chatgpt') res.setHeader('X-Credits-Remaining', '900');
   if (key === 'jdl_user_low') res.setHeader('X-Credits-Remaining', '12');
@@ -85,29 +88,39 @@ async function freePort() {
 }
 
 const procs = [];
+// freePort() closes its probe socket before the child binds, so with a dozen
+// servers starting at once two can race for one port (EADDRINUSE). A child
+// that exits during startup is retried on a fresh port.
 async function startMcp(env) {
-  const port = await freePort();
-  const proc = spawn('node', ['dist/http.js'], {
-    env: {
-      PATH: process.env.PATH,
-      PORT: String(port),
-      JDL_API_KEY: '',
-      ...env,
-    },
-    stdio: ['ignore', 'ignore', 'pipe'],
-  });
-  let stderr = '';
-  proc.stderr.on('data', (c) => { stderr += c; });
-  procs.push(proc);
-  const base = `http://127.0.0.1:${port}`;
-  for (let i = 0; i < 100; i++) {
-    try { if ((await fetch(`${base}/health`)).ok) return { base, stderr: () => stderr }; } catch { /* starting */ }
-    await sleep(100);
+  let lastErr = '';
+  for (let attempt = 0; attempt < 5; attempt++) {
+    const port = await freePort();
+    const proc = spawn('node', ['dist/http.js'], {
+      env: {
+        PATH: process.env.PATH,
+        PORT: String(port),
+        JDL_API_KEY: '',
+        ...env,
+      },
+      stdio: ['ignore', 'ignore', 'pipe'],
+    });
+    let stderr = '';
+    let exited = false;
+    proc.stderr.on('data', (c) => { stderr += c; });
+    proc.on('exit', () => { exited = true; });
+    procs.push(proc);
+    const base = `http://127.0.0.1:${port}`;
+    for (let i = 0; i < 100 && !exited; i++) {
+      try { if ((await fetch(`${base}/health`)).ok) return { base, stderr: () => stderr }; } catch { /* starting */ }
+      await sleep(100);
+    }
+    lastErr = stderr;
+    proc.kill();
   }
-  throw new Error(`server (${JSON.stringify(env)}) did not start: ${stderr}`);
+  throw new Error(`server (${JSON.stringify(env)}) did not start: ${lastErr}`);
 }
 
-let OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET;
+let OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE, OPTNOFREEDEAD;
 
 before(async () => {
   const introPort = await listen(introspectServer);
@@ -118,7 +131,7 @@ before(async () => {
     MCP_INTROSPECT_SECRET: SECRET,
   };
   const deadPort = await freePort();
-  [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET] = await Promise.all([
+  [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE, OPTNOFREEDEAD] = await Promise.all([
     startMcp({ ...common, AUTH_MODE: 'off' }),
     startMcp({ ...common, AUTH_MODE: 'test' }),
     startMcp({ ...common, AUTH_MODE: 'required' }),
@@ -129,6 +142,8 @@ before(async () => {
     startMcp({ ...common, AUTH_MODE: 'optional', OAUTH_INTROSPECT_URL: `http://127.0.0.1:${deadPort}/oauth/introspect` }),
     startMcp({ ...common, AUTH_MODE: 'optional', JDL_API_KEY: 'jdl_owner_key' }),
     startMcp({ ...common, AUTH_MODE: 'optional', MCP_INTROSPECT_SECRET: '' }),
+    startMcp({ ...common, AUTH_MODE: 'optional', FREE_CALLS: 'off' }),
+    startMcp({ ...common, AUTH_MODE: 'optional', FREE_CALLS: 'off', OAUTH_INTROSPECT_URL: `http://127.0.0.1:${deadPort}/oauth/introspect` }),
   ]);
 });
 
@@ -545,4 +560,73 @@ test('serves the OpenAI domain-verification token as bare plain text', async () 
   assert.equal(r.status, 200);
   assert.match(r.headers.get('content-type') || '', /^text\/plain/);
   assert.equal(await r.text(), 'GvEpMs-3M8ufAK6IKMZNpRWU6pcMsIq__Drey8r5j-I');
+});
+
+// --- /claude: the sign-in address behind the one-click install link -----------
+
+test('connect link: prefilled Claude dialog for /claude', () => {
+  const u = new URL(CLAUDE_CONNECT_URL);
+  assert.equal(u.origin + u.pathname, 'https://claude.ai/customize/connectors');
+  assert.equal(u.searchParams.get('modal'), 'add-custom-connector');
+  assert.equal(u.searchParams.get('connectorName'), 'JobDataLake');
+  assert.equal(u.searchParams.get('connectorUrl'), `${PUB}/claude`);
+});
+
+test('/claude is gated in test, optional and required; served open when off', async () => {
+  for (const srv of [TEST, OPT, REQ]) {
+    const r = await rpc(srv.base, '/claude', INIT);
+    assert.equal(r.status, 401);
+    assert.equal(r.www, CHALLENGE(`${PRM}/claude`));
+    const prm = await (await fetch(`${srv.base}/.well-known/oauth-protected-resource/claude`)).json();
+    assert.equal(prm.resource, `${PUB}/claude`);
+  }
+  assert.equal((await rpc(OFF.base, '/claude', SEARCH)).status, 200);
+});
+
+test('/claude: a /claude token searches on the user key; other audiences are rejected', async () => {
+  const ok = await rpc(OPT.base, '/claude', SEARCH, bearer('jdlat_claude'));
+  assert.equal(ok.status, 200);
+  assert.equal(lastApiKey(), 'jdl_user_claude');
+  assert.equal((await rpc(OPT.base, '/claude', INIT, bearer('jdlat_root'))).status, 401);
+  assert.equal((await rpc(OPT.base, '/claude', INIT, bearer('jdlat_chatgpt'))).status, 401);
+  assert.equal((await rpc(OPT.base, '/claude', INIT, { 'x-api-key': MCP_FREE_KEY })).status, 401, 'the free key is not a credential');
+});
+
+test('daily limit: the tool reply carries the one-click connect link', async () => {
+  const exhausted = { ...SEARCH, params: { ...SEARCH.params, arguments: { query: 'EXHAUSTED', per_page: 1 } } };
+  const r = await rpc(OPT.base, '/', exhausted);
+  assert.equal(r.status, 200);
+  assert.ok(r.json?.result?.isError);
+  assert.match(toolText(r), /^Error: Daily free limit reached/);
+  assert.ok(toolText(r).includes(CLAUDE_CONNECT_URL));
+});
+
+test('FREE_CALLS=off: anonymous calls get the connect message and never reach the API', async () => {
+  assert.equal((await (await fetch(`${OPTNOFREE.base}/health`)).json()).freeCalls, false);
+  const before = apiCalls.length;
+  const r = await rpc(OPTNOFREE.base, '/', SEARCH);
+  assert.equal(r.status, 200, 'initialize/tools still answer, so the directory connector stays connected');
+  assert.ok(toolText(r).includes(CLAUDE_CONNECT_URL));
+  assert.equal(apiCalls.length, before);
+  const own = await rpc(OPTNOFREE.base, '/', SEARCH, bearer('jdlat_root'));
+  assert.equal(own.status, 200);
+  assert.equal(lastApiKey(), 'jdl_user_root', 'signed-in users are unaffected');
+  assert.equal((await rpc(OPTNOFREE.base, '/', INIT)).status, 200);
+});
+
+test('FREE_CALLS=off + introspection down: a signed-in user is not told to sign in', async () => {
+  const r = await rpc(OPTNOFREEDEAD.base, '/', SEARCH, bearer('jdlat_root'));
+  assert.equal(r.status, 200);
+  assert.ok(!toolText(r).includes(CLAUDE_CONNECT_URL));
+  assert.equal(lastApiKey(), MCP_FREE_KEY, 'falls back to the free pool as before');
+});
+
+test('FREE_CALLS=off: junk headers or the public free key do not unlock free searches', async () => {
+  const before = apiCalls.length;
+  for (const h of [{ authorization: 'x' }, { authorization: 'Bearer nope' }, { authorization: 'Bearer JDLAT_x' }, { 'x-api-key': 'nope' }, { 'x-api-key': MCP_FREE_KEY }]) {
+    const r = await rpc(OPTNOFREE.base, '/', SEARCH, h);
+    assert.equal(r.status, 200, JSON.stringify(h));
+    assert.ok(toolText(r).includes(CLAUDE_CONNECT_URL), JSON.stringify(h));
+  }
+  assert.equal(apiCalls.length, before);
 });

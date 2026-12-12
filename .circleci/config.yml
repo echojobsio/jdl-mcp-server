@@ -143,7 +143,13 @@ jobs:
                 code=$(post /mcp)
                 [ "$code" = "200" ] || { echo "FAIL: /mcp returned $code in optional mode"; head -c 400 /tmp/mcp.out; exit 1; }
                 expect_challenge /chatgpt /chatgpt
-                echo "smoke check passed: /health 200, / and /mcp initialize OK, /chatgpt challenges (AUTH_MODE=optional)"
+                expect_challenge /claude /claude
+                # FREE_CALLS=off is a deliberate env change; a revision that has it
+                # by accident would answer every anonymous search with "connect".
+                free=$(curl -s "$BASE/health" | node -e 'let s="";process.stdin.on("data",c=>s+=c).on("end",()=>{try{process.stdout.write(String(JSON.parse(s).freeCalls))}catch{}})')
+                echo "freeCalls=$free"
+                [ "$free" = "true" ] || [ "${EXPECT_FREE_CALLS_OFF:-}" = "1" ] || { echo "FAIL: /health freeCalls=$free (set EXPECT_FREE_CALLS_OFF=1 in CircleCI if intended)"; exit 1; }
+                echo "smoke check passed: /health 200, / and /mcp initialize OK, /chatgpt and /claude challenge (AUTH_MODE=optional)"
                 ;;
               required)
                 expect_challenge / ""

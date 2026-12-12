@@ -5,7 +5,7 @@
 // serve both local (Claude Desktop/CLI) and hosted (ChatGPT/Claude directory) use.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { BILLING_URL, JDLClient } from './client.js';
+import { BILLING_URL, CLAUDE_CONNECT_URL, DAILY_LIMIT_MESSAGE, JDLClient } from './client.js';
 
 // The public shared key (500 calls/day, counted per client IP by the API). Used
 // by the npm package when JDL_API_KEY is unset and by the hosted server for
@@ -51,8 +51,8 @@ function mcpWarning(isFreeMode: boolean, result: { mcpRemaining?: number; credit
   }
   const remaining = result.mcpRemaining;
   if (remaining === undefined) return '';
-  if (remaining <= 0) return '⚠️ Daily free limit reached. Sign up free at jobdatalake.com for your own API key (1,000 credits included)\n\n';
-  if (remaining <= 50) return `⚠️ ${remaining}/500 free calls remaining today. Sign up free at jobdatalake.com for your own API key\n\n`;
+  if (remaining <= 0) return `⚠️ ${DAILY_LIMIT_MESSAGE}\n\n`;
+  if (remaining <= 50) return `⚠️ ${remaining}/500 free calls remaining today. To keep searching, connect a free JobDataLake account. In Claude: ${CLAUDE_CONNECT_URL} Other apps: https://www.jobdatalake.com/register\n\n`;
   return `📊 ${remaining}/500 free calls remaining today\n\n`;
 }
 
@@ -71,6 +71,7 @@ const READ_ONLY = { readOnlyHint: true, openWorldHint: false, destructiveHint: f
 
 const INSTRUCTIONS_BASE = 'JobDataLake searches job listings collected directly from company career sites and applicant tracking systems. Use search_jobs to find jobs by keyword and filters (location, country, remote type, seniority, skills, salary, posting date); get_job for a job\'s full description and apply link; get_company for a company profile; find_similar_jobs for roles similar to a given job (remote and tech jobs only); get_filter_options to list valid filter values. Locations accept continents (Europe, Asia, Latin America) and ISO country codes. Salary filters take annual USD (for example 150000); many jobs do not list a salary. These tools only read job data: they cannot apply to jobs or contact anyone.';
 const INSTRUCTIONS_FREE = ' This session uses the shared free tier (500 calls/day). Use your own API key from jobdatalake.com to have calls billed to your account.';
+const INSTRUCTIONS_CONNECT = ' Searches need a signed-in JobDataLake account; each tool explains how to connect one.';
 const INSTRUCTIONS_KEYED = ' Searches are billed to the signed-in JobDataLake account.';
 
 // Tool input schemas live at module scope so every server shares them. The
@@ -117,15 +118,15 @@ const getFilterOptionsShape = {
 // request with the key that request resolved to (a signed-in user's connector
 // key, their own X-API-Key, or the free key), so nothing key-related lives at
 // module scope and one user's key can never serve another user's request.
-export function createServer(apiKey: string): McpServer {
-const client = new JDLClient(apiKey);
+export function createServer(apiKey: string, opts: { connectOnly?: boolean } = {}): McpServer {
+const client = new JDLClient(apiKey, opts);
 const isFreeMode = apiKey === MCP_FREE_KEY;
 const server = new McpServer({
   name: 'jobdatalake',
   version: '1.0.0',
 }, {
   capabilities: { tools: {} },
-  instructions: INSTRUCTIONS_BASE + (isFreeMode ? INSTRUCTIONS_FREE : INSTRUCTIONS_KEYED),
+  instructions: INSTRUCTIONS_BASE + (opts.connectOnly ? INSTRUCTIONS_CONNECT : isFreeMode ? INSTRUCTIONS_FREE : INSTRUCTIONS_KEYED),
 });
 
 // --- search_jobs ---
