@@ -11,12 +11,16 @@ export interface JDLResponse {
 }
 
 export const BILLING_URL = 'https://www.jobdatalake.com/dashboard/billing';
+// Free plan allowance shown in every message. Keep in step with the API's FREE_MONTHLY_CREDITS
+// (jobdatalake config); if Free changes (runbook R9 kill metric), change it here and republish npm.
+export const FREE_MONTHLY_CREDITS = 100;
+export const FREE_ALLOWANCE = `${FREE_MONTHLY_CREDITS} credits a month`;
 export const REGISTER_URL = 'https://www.jobdatalake.com/register';
 
 // Plan wording for the messages below: monthly plans from the 2026-12 pricing
 // cutover (Free 100 credits a month; Builder, the default upgrade, $50/month for
 // 100,000). The live upgrade link comes from the API's 402 body.
-const FREE_PLAN = 'free account, 100 credits a month';
+const FREE_PLAN = `free account, ${FREE_ALLOWANCE}`;
 const UPGRADE_PLAN = 'Builder is $50/month for 100,000 credits';
 
 // Returned to the AI as the tool error, so it is written for the user: what
@@ -47,7 +51,7 @@ export function outOfCreditsMessage(body: any = {}): string {
   if (plan && plan !== 'free') {
     msg += `This month's plan credits are used up. To keep searching, see the plan options at ${url}. `;
   } else {
-    msg += `Free accounts get 100 credits a month${topUp ? ` (the next top-up is due ${topUp})` : ''}. ` +
+    msg += `Free accounts get ${FREE_ALLOWANCE}${topUp ? ` (the next top-up is due ${topUp})` : ''}. ` +
       `To keep searching now, upgrade at ${url} (${UPGRADE_PLAN}). `;
   }
   return msg + 'Please pass this on to the user with the link.';
@@ -77,7 +81,7 @@ export const CONNECT_MESSAGE = `JobDataLake needs a signed-in account to search.
 // stdio (npm package) without the user's own JDL_API_KEY: the package can't
 // sign in, so the user has to put a key in their MCP config.
 export const API_KEY_MESSAGE =
-  'JobDataLake needs an API key to search. Create a free account (100 credits a month) at ' +
+  `JobDataLake needs an API key to search. Create a free account (${FREE_ALLOWANCE}) at ` +
   `${REGISTER_URL}, copy your API key, and set it as JDL_API_KEY in this MCP server's config ` +
   '(the "env" block), then restart the app. Please show the user these steps and the link.';
 
@@ -88,8 +92,8 @@ export function unauthorizedMessage(body: any = {}): string {
   if (message.length > MAX_ECHO) message = message.slice(0, MAX_ECHO).trimEnd() + '…';
   const signup = body?.signup_url === undefined ? '' : ourUrl(body.signup_url, REGISTER_URL);
   if (message) return signup && !message.includes(signup) ? `${message} ${signup}` : message;
-  if (signup) return `Sign in required. Create a free account (100 credits a month): ${signup}`;
-  return `Invalid JDL API key. Create a free account (100 credits a month) and get a key at ${REGISTER_URL}`;
+  if (signup) return `Sign in required. Create a free account (${FREE_ALLOWANCE}): ${signup}`;
+  return `Invalid JDL API key. Create a free account (${FREE_ALLOWANCE}) and get a key at ${REGISTER_URL}`;
 }
 
 function parseJson(text: string): any {

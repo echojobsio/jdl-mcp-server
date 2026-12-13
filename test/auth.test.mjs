@@ -326,7 +326,8 @@ test('signed in, low credits: warning banner with the billing link', async () =>
   const r = await rpc(TEST.base, '/chatgpt', SEARCH, bearer('jdlat_low'));
   assert.equal(r.status, 200);
   const text = toolText(r);
-  assert.match(text, /^⚠️ About 12 JobDataLake credits left on this account\. Upgrade or manage your plan at https:\/\/www\.jobdatalake\.com\/dashboard\/billing \(Builder is \$50\/month for 100,000 credits\)/);
+  assert.match(text, /^⚠️ About 12 JobDataLake credits left on this account\. Manage your plan or upgrade at https:\/\/www\.jobdatalake\.com\/dashboard\/billing\n\n/);
+  assert.doesNotMatch(text, /Builder is/, 'no Builder pitch: the user may already be on a paid plan');
   assert.match(text, /\n\nFound 1 jobs/, 'banner is separated from the results');
 });
 

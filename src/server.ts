@@ -5,7 +5,7 @@
 // serve both local (Claude Desktop/CLI) and hosted (ChatGPT/Claude directory) use.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { BILLING_URL, CLAUDE_CONNECT_URL, DAILY_LIMIT_MESSAGE, JDLClient, REGISTER_URL } from './client.js';
+import { BILLING_URL, CLAUDE_CONNECT_URL, DAILY_LIMIT_MESSAGE, FREE_ALLOWANCE, JDLClient, REGISTER_URL } from './client.js';
 
 // The public shared anonymous key (a daily allowance counted per client IP by
 // the API). Only the hosted server uses it, for ungated, uncredentialed
@@ -45,19 +45,21 @@ export function formatSalary(min: number | undefined, max: number | undefined): 
 // X-MCP-Remaining header), never a fixed daily allowance: anonymous use ends at
 // the pricing cutover (FREE_CALLS=off), so no copy may promise it.
 // Signed-in accounts get a heads-up before they run out (at or below this many
-// credits), instead of only an error once searches stop.
-export const LOW_CREDITS = 50;
+// credits), instead of only an error once searches stop. 20 = 20% of the Free
+// allowance, the same "low" line the monthly-plans spec uses on the dashboard.
+// (50 was sized for the old 1,000-credit signup grant and nagged from search 50.)
+export const LOW_CREDITS = 20;
 
 function mcpWarning(isFreeMode: boolean, result: { mcpRemaining?: number; creditsRemaining?: number }): string {
   if (!isFreeMode) {
     const left = result.creditsRemaining;
     if (left === undefined || left > LOW_CREDITS) return '';
-    return `⚠️ About ${left} JobDataLake credits left on this account. Upgrade or manage your plan at ${BILLING_URL} (Builder is $50/month for 100,000 credits)\n\n`;
+    return `⚠️ About ${left} JobDataLake credits left on this account. Manage your plan or upgrade at ${BILLING_URL}\n\n`;
   }
   const remaining = result.mcpRemaining;
   if (remaining === undefined) return '';
   if (remaining <= 0) return `⚠️ ${DAILY_LIMIT_MESSAGE}\n\n`;
-  if (remaining <= 50) return `⚠️ ${remaining} free calls left today without an account. To keep searching, connect a JobDataLake account (free account, 100 credits a month). In Claude: ${CLAUDE_CONNECT_URL} Other apps: ${REGISTER_URL}\n\n`;
+  if (remaining <= 50) return `⚠️ ${remaining} free calls left today without an account. To keep searching, connect a JobDataLake account (free account, ${FREE_ALLOWANCE}). In Claude: ${CLAUDE_CONNECT_URL} Other apps: ${REGISTER_URL}\n\n`;
   return `📊 ${remaining} free calls left today without an account\n\n`;
 }
 
@@ -75,7 +77,7 @@ const TOOL_META = { securitySchemes: [{ type: 'oauth2', scopes: ['jobs:read'] }]
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false, destructiveHint: false };
 
 const INSTRUCTIONS_BASE = 'JobDataLake searches job listings collected directly from company career sites and applicant tracking systems. Use search_jobs to find jobs by keyword and filters (location, country, remote type, seniority, skills, salary, posting date); get_job for a job\'s full description and apply link; get_company for a company profile; find_similar_jobs for roles similar to a given job (remote and tech jobs only); get_filter_options to list valid filter values. Locations accept continents (Europe, Asia, Latin America) and ISO country codes. Salary filters take annual USD (for example 150000); many jobs do not list a salary. These tools only read job data: they cannot apply to jobs or contact anyone.';
-const INSTRUCTIONS_FREE = ' This session has no JobDataLake account, so it runs on a limited shared allowance. Connect a free account (100 credits a month) to search on your own account.';
+const INSTRUCTIONS_FREE = ` This session has no JobDataLake account, so it runs on a limited shared allowance. Connect a free account (${FREE_ALLOWANCE}) to search on your own account.`;
 const INSTRUCTIONS_CONNECT = ' Searches need a JobDataLake account (sign-in or API key); each tool explains how to set one up.';
 // stdio (npm package) can't sign in: a key in the MCP config is the only way.
 export const INSTRUCTIONS_STDIO_NO_KEY = ' Searches need a JobDataLake API key set as JDL_API_KEY in this server\'s config; each tool explains how to get one.';

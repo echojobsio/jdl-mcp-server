@@ -17,6 +17,7 @@ import express, { type Request, type Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createServer, MCP_FREE_KEY } from './server.js';
 import { AuthConfig, Authenticator, gatedPaths, optionalPaths, parseAuthMode } from './auth.js';
+import { FREE_ALLOWANCE } from './client.js';
 
 // --- Auth configuration (see src/auth.ts) -----------------------------------
 // AUTH_MODE=off (default) is the pre-OAuth behaviour exactly: nothing gated, no
@@ -96,7 +97,7 @@ if (authMode !== 'off') {
 // Shown on every 401. Scripts and apps that can't run the OAuth sign-in (some
 // only support dynamic client registration, which we don't offer) can send a
 // user's own API key instead; see README "Apps that can't sign in".
-const KEY_HINT = 'Apps that cannot sign in can send an API key from a free account (100 credits a month, https://www.jobdatalake.com/register) in the X-API-Key header.';
+const KEY_HINT = `Apps that cannot sign in can send an API key from a free account (${FREE_ALLOWANCE}, https://www.jobdatalake.com/register) in the X-API-Key header.`;
 
 function rpcError(res: Response, status: number, code: number, message: string, id: unknown) {
   res.status(status).json({ jsonrpc: '2.0', error: { code, message }, id: id ?? null });
