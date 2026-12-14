@@ -17,6 +17,7 @@ import express, { type Request, type Response } from 'express';
 import { StreamableHTTPServerTransport } from '@modelcontextprotocol/sdk/server/streamableHttp.js';
 import { createServer, MCP_FREE_KEY } from './server.js';
 import { AuthConfig, Authenticator, gatedPaths, optionalPaths, parseAuthMode } from './auth.js';
+import { FREE_ALLOWANCE } from './client.js';
 
 // --- Auth configuration (see src/auth.ts) -----------------------------------
 // AUTH_MODE=off (default) is the pre-OAuth behaviour exactly: nothing gated, no
@@ -40,7 +41,7 @@ if (gated.size && !authConfig.introspectSecret) {
 }
 
 // Key for requests on ungated paths: the operator's key if one is set on the
-// service, else the shared free key -- as before OAuth.
+// service, else the shared anonymous key -- as before OAuth.
 const defaultKey = process.env.JDL_API_KEY || MCP_FREE_KEY;
 
 // FREE_CALLS=off: anonymous callers get no free searches; every tool answers
@@ -96,7 +97,7 @@ if (authMode !== 'off') {
 // Shown on every 401. Scripts and apps that can't run the OAuth sign-in (some
 // only support dynamic client registration, which we don't offer) can send a
 // user's own API key instead; see README "Apps that can't sign in".
-const KEY_HINT = 'Apps that cannot sign in can send a free API key from https://www.jobdatalake.com/register in the X-API-Key header.';
+const KEY_HINT = `Apps that cannot sign in can send an API key from a free account (${FREE_ALLOWANCE}, https://www.jobdatalake.com/register) in the X-API-Key header.`;
 
 function rpcError(res: Response, status: number, code: number, message: string, id: unknown) {
   res.status(status).json({ jsonrpc: '2.0', error: { code, message }, id: id ?? null });
@@ -145,15 +146,15 @@ const handleMcp = (path: string) => async (req: Request, res: Response) => {
     apiKey = auth.apiKey;
   }
 
-  // A signed-in user whose token fell back to the free key (introspection
+  // A signed-in user whose token fell back to the anonymous key (introspection
   // outage) must not be told to sign in. Only our access tokens (`jdlat_`) fall
-  // back that way; any other header (junk, the public free key) is anonymous,
+  // back that way; any other header (junk, the public anonymous key) is anonymous,
   // so it can't be used to dodge FREE_CALLS=off.
   const authz = req.headers.authorization;
   // Same rule as authenticateOptional: "Bearer" ignores case, the token prefix doesn't.
   const signedIn = typeof authz === 'string' && /^bearer\s+/i.test(authz)
     && authz.replace(/^bearer\s+/i, '').trim().startsWith('jdlat_');
-  const server = createServer(apiKey, { connectOnly: !freeCalls && apiKey === MCP_FREE_KEY && !signedIn });
+  const server = createServer(apiKey, { connectOnly: !freeCalls && apiKey === MCP_FREE_KEY && !signedIn, signedIn });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   inFlight++;
   res.on('close', () => {

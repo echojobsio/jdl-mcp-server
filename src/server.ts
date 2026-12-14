@@ -5,11 +5,13 @@
 // serve both local (Claude Desktop/CLI) and hosted (ChatGPT/Claude directory) use.
 import { McpServer } from '@modelcontextprotocol/sdk/server/mcp.js';
 import { z } from 'zod';
-import { BILLING_URL, CLAUDE_CONNECT_URL, DAILY_LIMIT_MESSAGE, JDLClient } from './client.js';
+import { BILLING_URL, CLAUDE_CONNECT_URL, DAILY_LIMIT_MESSAGE, FREE_ALLOWANCE, JDLClient, REGISTER_URL } from './client.js';
 
-// The public shared key (500 calls/day, counted per client IP by the API). Used
-// by the npm package when JDL_API_KEY is unset and by the hosted server for
-// ungated, uncredentialed requests.
+// The public shared anonymous key (a daily allowance counted per client IP by
+// the API). Only the hosted server uses it, for ungated, uncredentialed
+// requests while FREE_CALLS is not off. The npm package never sends it (it needs
+// the user's own JDL_API_KEY since the 2026-12 pricing cutover), and the API
+// refuses it once its PRICING_V2 flag is on.
 export const MCP_FREE_KEY = 'jdl_mcp_free_1acbcbd08671a764833c21b4446ee3d6';
 
 export const CONTINENT_MAP: Record<string, string> = {
@@ -37,23 +39,28 @@ export function formatSalary(min: number | undefined, max: number | undefined): 
 }
 
 // Callers append tool output directly after this banner, so it must end with a
-// separator of its own. Without the trailing newlines every free-tier response
+// separator of its own. Without the trailing newlines every anonymous response
 // read "...free calls remaining todayFound 224,511 jobs (showing 1)".
+// The anonymous banners state today's count only (from the API's
+// X-MCP-Remaining header), never a fixed daily allowance: anonymous use ends at
+// the pricing cutover (FREE_CALLS=off), so no copy may promise it.
 // Signed-in accounts get a heads-up before they run out (at or below this many
-// credits), instead of only an error once searches stop.
-export const LOW_CREDITS = 50;
+// credits), instead of only an error once searches stop. 20 = 20% of the Free
+// allowance, the same "low" line the monthly-plans spec uses on the dashboard.
+// (50 was sized for the old 1,000-credit signup grant and nagged from search 50.)
+export const LOW_CREDITS = 20;
 
 function mcpWarning(isFreeMode: boolean, result: { mcpRemaining?: number; creditsRemaining?: number }): string {
   if (!isFreeMode) {
     const left = result.creditsRemaining;
     if (left === undefined || left > LOW_CREDITS) return '';
-    return `⚠️ About ${left} JobDataLake credits left on this account. Top up at ${BILLING_URL} (from $50 for 100,000 credits)\n\n`;
+    return `⚠️ About ${left} JobDataLake credits left on this account. Manage your plan or upgrade at ${BILLING_URL}\n\n`;
   }
   const remaining = result.mcpRemaining;
   if (remaining === undefined) return '';
   if (remaining <= 0) return `⚠️ ${DAILY_LIMIT_MESSAGE}\n\n`;
-  if (remaining <= 50) return `⚠️ ${remaining}/500 free calls remaining today. To keep searching, connect a free JobDataLake account. In Claude: ${CLAUDE_CONNECT_URL} Other apps: https://www.jobdatalake.com/register\n\n`;
-  return `📊 ${remaining}/500 free calls remaining today\n\n`;
+  if (remaining <= 50) return `⚠️ ${remaining} free calls left today without an account. To keep searching, connect a JobDataLake account (free account, ${FREE_ALLOWANCE}). In Claude: ${CLAUDE_CONNECT_URL} Other apps: ${REGISTER_URL}\n\n`;
+  return `📊 ${remaining} free calls left today without an account\n\n`;
 }
 
 // Every tool needs the caller signed in on the hosted connector. ChatGPT reads
@@ -70,8 +77,10 @@ const TOOL_META = { securitySchemes: [{ type: 'oauth2', scopes: ['jobs:read'] }]
 const READ_ONLY = { readOnlyHint: true, openWorldHint: false, destructiveHint: false };
 
 const INSTRUCTIONS_BASE = 'JobDataLake searches job listings collected directly from company career sites and applicant tracking systems. Use search_jobs to find jobs by keyword and filters (location, country, remote type, seniority, skills, salary, posting date); get_job for a job\'s full description and apply link; get_company for a company profile; find_similar_jobs for roles similar to a given job (remote and tech jobs only); get_filter_options to list valid filter values. Locations accept continents (Europe, Asia, Latin America) and ISO country codes. Salary filters take annual USD (for example 150000); many jobs do not list a salary. These tools only read job data: they cannot apply to jobs or contact anyone.';
-const INSTRUCTIONS_FREE = ' This session uses the shared free tier (500 calls/day). Use your own API key from jobdatalake.com to have calls billed to your account.';
-const INSTRUCTIONS_CONNECT = ' Searches need a signed-in JobDataLake account; each tool explains how to connect one.';
+const INSTRUCTIONS_FREE = ` This session has no JobDataLake account, so it runs on a limited shared allowance. Connect a free account (${FREE_ALLOWANCE}) to search on your own account.`;
+const INSTRUCTIONS_CONNECT = ' Searches need a JobDataLake account (sign-in or API key); each tool explains how to set one up.';
+// stdio (npm package) can't sign in: a key in the MCP config is the only way.
+export const INSTRUCTIONS_STDIO_NO_KEY = ' Searches need a JobDataLake API key set as JDL_API_KEY in this server\'s config; each tool explains how to get one.';
 const INSTRUCTIONS_KEYED = ' Searches are billed to the signed-in JobDataLake account.';
 
 // Tool input schemas live at module scope so every server shares them. The
@@ -116,17 +125,22 @@ const getFilterOptionsShape = {
 
 // Builds one server bound to one API key. The hosted entry calls this per
 // request with the key that request resolved to (a signed-in user's connector
-// key, their own X-API-Key, or the free key), so nothing key-related lives at
-// module scope and one user's key can never serve another user's request.
-export function createServer(apiKey: string, opts: { connectOnly?: boolean } = {}): McpServer {
-const client = new JDLClient(apiKey, opts);
+// key, their own X-API-Key, or the shared anonymous key), so nothing key-related
+// lives at module scope and one user's key can never serve another user's request.
+// connectOnly: every tool answers with connectMessage (default: connect an
+// account) and the API is never called; initialize and tools/list still work.
+// signedIn: the caller sent one of our access tokens but fell back to the
+// anonymous key (introspection outage).
+// connectInstructions: replaces the connect-only instructions (stdio).
+export function createServer(apiKey: string, opts: { connectOnly?: boolean; connectMessage?: string; connectInstructions?: string; signedIn?: boolean } = {}): McpServer {
 const isFreeMode = apiKey === MCP_FREE_KEY;
+const client = new JDLClient(apiKey, { ...opts, anonymous: isFreeMode });
 const server = new McpServer({
   name: 'jobdatalake',
   version: '1.0.0',
 }, {
   capabilities: { tools: {} },
-  instructions: INSTRUCTIONS_BASE + (opts.connectOnly ? INSTRUCTIONS_CONNECT : isFreeMode ? INSTRUCTIONS_FREE : INSTRUCTIONS_KEYED),
+  instructions: INSTRUCTIONS_BASE + (opts.connectOnly ? (opts.connectInstructions ?? INSTRUCTIONS_CONNECT) : isFreeMode ? INSTRUCTIONS_FREE : INSTRUCTIONS_KEYED),
 });
 
 // --- search_jobs ---

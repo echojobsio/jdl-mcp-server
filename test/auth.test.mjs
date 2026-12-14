@@ -13,7 +13,7 @@ import http from 'node:http';
 import net from 'node:net';
 import { setTimeout as sleep } from 'node:timers/promises';
 import { MCP_FREE_KEY } from '../dist/server.js';
-import { CLAUDE_CONNECT_URL } from '../dist/client.js';
+import { API_KEY_MESSAGE, CLAUDE_CONNECT_URL, CONNECT_MESSAGE } from '../dist/client.js';
 
 const SECRET = 'test-introspect-secret';
 const PUB = 'https://mcp.jobdatalake.com';
@@ -71,6 +71,43 @@ const apiServer = http.createServer((req, res) => {
   if (key === 'jdl_user_chatgpt') res.setHeader('X-Credits-Remaining', '900');
   if (key === 'jdl_user_low') res.setHeader('X-Credits-Remaining', '12');
   if (key === 'jdl_user_broke') { res.writeHead(402).end('{"error":"insufficient credits"}'); return; }
+  // The API's PRICING_V2 bodies (jobdatalake spec §3 B3): 402 with upgrade_url,
+  // 401 with message + signup_url (e.g. the retired anonymous key).
+  if (key === 'jdl_user_v2free') {
+    res.writeHead(402).end(JSON.stringify({ error: 'insufficient credits', credits_remaining: 0, plan: 'free',
+      upgrade_url: 'https://www.jobdatalake.com/dashboard/billing?plan=builder', free_topup_at: '2027-01-09T00:00:00Z' }));
+    return;
+  }
+  if (key === 'jdl_user_v2paid') {
+    res.writeHead(402).end(JSON.stringify({ error: 'insufficient credits', credits_remaining: 0, plan: 'builder',
+      upgrade_url: 'https://www.jobdatalake.com/dashboard/billing' }));
+    return;
+  }
+  if (key === 'jdl_user_retired') {
+    res.writeHead(401).end(JSON.stringify({ error: 'sign in required', signup_url: 'https://www.jobdatalake.com/register',
+      message: 'Create a free account for 100 credits a month: jobdatalake.com/register' }));
+    return;
+  }
+  if (key === 'jdl_user_v2garbage') {
+    res.writeHead(402).end(JSON.stringify({ error: 'insufficient credits', plan: 'free',
+      upgrade_url: 'https://evil.example/pay', free_topup_at: 'not-a-date' }));
+    return;
+  }
+  if (key === 'jdl_user_v2lookalike') {
+    res.writeHead(402).end(JSON.stringify({ error: 'insufficient credits', plan: 'free',
+      upgrade_url: 'https://www.jobdatalake.com.evil.example/x', free_topup_at: 42 }));
+    return;
+  }
+  if (key === 'jdl_user_garbage401') {
+    res.writeHead(401).end(JSON.stringify({ error: 'x', message: 'A'.repeat(1000), signup_url: 'javascript:alert(1)' }));
+    return;
+  }
+  if (key === 'jdl_user_bad') { res.writeHead(401).end('{"error":"invalid api key"}'); return; }
+  if (key === MCP_FREE_KEY && req.url.includes('RETIRED')) {
+    res.writeHead(401).end(JSON.stringify({ error: 'sign in required', signup_url: 'https://www.jobdatalake.com/register',
+      message: 'Create a free account for 100 credits a month: jobdatalake.com/register' }));
+    return;
+  }
   if (req.url.startsWith('/v1/jobs')) {
     res.end(JSON.stringify({ found: 1, jobs: [{ title: 'Fake Engineer', company_name: 'Acme', job_handle: 'acme-fake-engineer-1' }] }));
     return;
@@ -200,7 +237,8 @@ test('off: tool calls use the free key and show the banner; credentials are igno
   const r = await rpc(OFF.base, '/', SEARCH, { ...bearer('jdlat_root'), 'x-api-key': 'jdl_own_key' });
   assert.equal(r.status, 200);
   assert.equal(lastApiKey(), MCP_FREE_KEY);
-  assert.match(toolText(r), /499\/500 free calls remaining today\n\nFound 1 jobs/);
+  assert.match(toolText(r), /^📊 499 free calls left today without an account\n\nFound 1 jobs/);
+  assert.doesNotMatch(toolText(r), /\b500\b|no signup/i, 'no fixed free allowance is promised');
   assert.equal(introspectCalls.length, before, 'off mode must not introspect');
 });
 
@@ -288,7 +326,8 @@ test('signed in, low credits: warning banner with the billing link', async () =>
   const r = await rpc(TEST.base, '/chatgpt', SEARCH, bearer('jdlat_low'));
   assert.equal(r.status, 200);
   const text = toolText(r);
-  assert.match(text, /^⚠️ About 12 JobDataLake credits left on this account\. Top up at https:\/\/www\.jobdatalake\.com\/dashboard\/billing/);
+  assert.match(text, /^⚠️ About 12 JobDataLake credits left on this account\. Manage your plan or upgrade at https:\/\/www\.jobdatalake\.com\/dashboard\/billing\n\n/);
+  assert.doesNotMatch(text, /Builder is/, 'no Builder pitch: the user may already be on a paid plan');
   assert.match(text, /\n\nFound 1 jobs/, 'banner is separated from the results');
 });
 
@@ -301,7 +340,83 @@ test('signed in, out of credits: tool error says what happened, cost and where t
   assert.match(text, /out of credits, so the search did not run/);
   assert.match(text, /1 credit/);
   assert.match(text, /https:\/\/www\.jobdatalake\.com\/dashboard\/billing/);
-  assert.match(text, /\$50 for 100,000 credits/);
+  assert.match(text, /Free accounts get 100 credits a month\./);
+  assert.match(text, /Builder is \$50\/month for 100,000 credits/);
+  assert.doesNotMatch(text, /packs?\b|1,000 credits/);
+});
+
+test('out of credits (PRICING_V2 body): uses upgrade_url and the free top-up date', async () => {
+  const r = await rpc(OPT.base, '/', SEARCH, { 'x-api-key': 'jdl_user_v2free' });
+  assert.equal(r.status, 200);
+  assert.equal(r.json?.result?.isError, true);
+  const text = toolText(r);
+  assert.ok(text.includes('https://www.jobdatalake.com/dashboard/billing?plan=builder'), text);
+  assert.match(text, /next top-up is due 2027-01-09/);
+  assert.match(text, /Builder is \$50\/month for 100,000 credits/);
+});
+
+test('out of credits on a paid plan: no "free accounts" wording, links the billing page', async () => {
+  const r = await rpc(OPT.base, '/', SEARCH, { 'x-api-key': 'jdl_user_v2paid' });
+  const text = toolText(r);
+  assert.equal(r.json?.result?.isError, true);
+  assert.match(text, /plan credits are used up/);
+  assert.ok(text.includes('https://www.jobdatalake.com/dashboard/billing.'), text);
+  assert.doesNotMatch(text, /Free accounts/);
+});
+
+test('401 with a body: the API message and signup_url are passed through', async () => {
+  const r = await rpc(OPT.base, '/', SEARCH, { 'x-api-key': 'jdl_user_retired' });
+  assert.equal(r.json?.result?.isError, true);
+  assert.equal(toolText(r), 'Error: Create a free account for 100 credits a month: jobdatalake.com/register https://www.jobdatalake.com/register');
+});
+
+test('402 garbage values: foreign or look-alike links fall back to our billing page; bad dates are omitted', async () => {
+  for (const k of ['jdl_user_v2garbage', 'jdl_user_v2lookalike']) {
+    const text = toolText(await rpc(OPT.base, '/', SEARCH, { 'x-api-key': k }));
+    assert.ok(text.includes('upgrade at https://www.jobdatalake.com/dashboard/billing ('), `${k}: ${text}`);
+    assert.doesNotMatch(text, /evil|top-up is due|Invalid Date|not-a-date/, k);
+  }
+});
+
+test('401 garbage values: message capped at 300 chars, foreign signup_url replaced by ours', async () => {
+  const text = toolText(await rpc(OPT.base, '/', SEARCH, { 'x-api-key': 'jdl_user_garbage401' }));
+  assert.ok(text.length < 400, `length ${text.length}`);
+  assert.ok(text.includes('A'.repeat(300) + '…'));
+  assert.ok(!text.includes('A'.repeat(301)));
+  assert.doesNotMatch(text, /javascript:/);
+  assert.ok(text.endsWith(' https://www.jobdatalake.com/register'), text.slice(-80));
+});
+
+test('401 without a message: invalid key, with the free plan and register link', async () => {
+  const r = await rpc(OPT.base, '/', SEARCH, { 'x-api-key': 'jdl_user_bad' });
+  assert.equal(r.json?.result?.isError, true);
+  assert.match(toolText(r), /^Error: Invalid JDL API key\. Create a free account \(100 credits a month\) and get a key at https:\/\/www\.jobdatalake\.com\/register$/);
+});
+
+test('anonymous key refused by the API (401): the connect message, with the Claude link', async () => {
+  const retired = { ...SEARCH, params: { ...SEARCH.params, arguments: { query: 'RETIRED', per_page: 1 } } };
+  const r = await rpc(OPT.base, '/', retired);
+  assert.equal(r.status, 200, 'never a transport 401 at / (the Claude directory refuses connectors that 401)');
+  assert.equal(r.json?.result?.isError, true);
+  assert.equal(toolText(r), `Error: ${CONNECT_MESSAGE}`);
+  assert.ok(toolText(r).includes(CLAUDE_CONNECT_URL));
+});
+
+test('introspection down + anonymous key refused: a signed-in user is not told to sign in', async () => {
+  const retired = { ...SEARCH, params: { ...SEARCH.params, arguments: { query: 'RETIRED', per_page: 1 } } };
+  const r = await rpc(OPTDEAD.base, '/', retired, bearer('jdlat_root'));
+  assert.equal(r.status, 200);
+  assert.equal(lastApiKey(), MCP_FREE_KEY);
+  assert.match(toolText(r), /temporarily unavailable/);
+  assert.ok(!toolText(r).includes(CLAUDE_CONNECT_URL));
+});
+
+test('connect and daily-limit copy: plan wording, no fixed free allowance', () => {
+  assert.match(CONNECT_MESSAGE, /free account, 100 credits a month/);
+  assert.ok(CONNECT_MESSAGE.includes(CLAUDE_CONNECT_URL));
+  for (const m of [CONNECT_MESSAGE, API_KEY_MESSAGE]) {
+    assert.doesNotMatch(m, /\b500\b|1,000 credits|packs?\b|no signup/i, m);
+  }
 });
 
 // --- AUTH_MODE=required -------------------------------------------------------
@@ -599,6 +714,7 @@ test('daily limit: the tool reply carries the one-click connect link', async () 
   assert.ok(r.json?.result?.isError);
   assert.match(toolText(r), /^Error: Daily free limit reached/);
   assert.ok(toolText(r).includes(CLAUDE_CONNECT_URL));
+  assert.match(toolText(r), /free account, 100 credits a month/);
 });
 
 test('FREE_CALLS=off: anonymous calls get the connect message and never reach the API', async () => {
@@ -629,4 +745,77 @@ test('FREE_CALLS=off: junk headers or the public free key do not unlock free sea
     assert.ok(toolText(r).includes(CLAUDE_CONNECT_URL), JSON.stringify(h));
   }
   assert.equal(apiCalls.length, before);
+});
+
+test('anonymous initialize instructions promise no fixed free allowance', async () => {
+  for (const base of [OPT.base, OPTNOFREE.base]) {
+    const ins = (await rpc(base, '/', INIT)).json?.result?.instructions ?? '';
+    assert.ok(ins.length > 100, base);
+    assert.doesNotMatch(ins, /\b500\b|no signup|calls\/day/i, base);
+  }
+  assert.match((await rpc(OPT.base, '/', INIT)).json?.result?.instructions, /free account \(100 credits a month\)/);
+});
+
+// --- stdio (npm package, dist/index.js) -----------------------------------------
+
+// Speaks newline-delimited JSON-RPC to a spawned stdio server. Only the local
+// fake API is reachable: JDL_API_BASE_URL always points at it.
+async function stdioSession(env) {
+  const proc = spawn('node', ['dist/index.js'], {
+    env: { PATH: process.env.PATH, JDL_API_BASE_URL: `http://127.0.0.1:${apiServer.address().port}`, ...env },
+    stdio: ['pipe', 'pipe', 'pipe'],
+  });
+  procs.push(proc);
+  let buf = '';
+  const waiting = new Map();
+  proc.stdout.on('data', (c) => {
+    buf += c;
+    let i;
+    while ((i = buf.indexOf('\n')) >= 0) {
+      const line = buf.slice(0, i); buf = buf.slice(i + 1);
+      let msg; try { msg = JSON.parse(line); } catch { continue; }
+      waiting.get(msg.id)?.(msg); waiting.delete(msg.id);
+    }
+  });
+  const send = (payload) => new Promise((resolve, reject) => {
+    const t = setTimeout(() => reject(new Error(`stdio timeout on ${payload.method}`)), 5000);
+    waiting.set(payload.id, (m) => { clearTimeout(t); resolve(m); });
+    proc.stdin.write(JSON.stringify(payload) + '\n');
+  });
+  const init = await send(INIT);
+  proc.stdin.write(JSON.stringify({ jsonrpc: '2.0', method: 'notifications/initialized' }) + '\n');
+  return { init, send, close: () => proc.kill() };
+}
+
+test('stdio without JDL_API_KEY: tools list, every tool returns the API-key message, no API call', async () => {
+  for (const key of [undefined, '', '  ', MCP_FREE_KEY]) {
+    const s = await stdioSession(key === undefined ? {} : { JDL_API_KEY: key });
+    try {
+      assert.equal(s.init.result?.serverInfo?.name, 'jobdatalake');
+      assert.doesNotMatch(s.init.result?.instructions ?? '', /\b500\b|no signup/i);
+      assert.match(s.init.result?.instructions ?? '', /JDL_API_KEY/);
+      assert.doesNotMatch(s.init.result?.instructions ?? '', /sign-in|sign in/i, 'stdio cannot sign in');
+      const list = await s.send(LIST);
+      assert.equal(list.result?.tools?.length, 5, `tools/list with key=${JSON.stringify(key)}`);
+      const before = apiCalls.length;
+      for (const [name, args] of [['search_jobs', { query: 'engineer' }], ['get_job', { job_id: 'x' }], ['get_company', { company: 'stripe.com' }], ['find_similar_jobs', { job_id: 'x' }], ['get_filter_options', {}]]) {
+        const r = await s.send({ jsonrpc: '2.0', id: 50, method: 'tools/call', params: { name, arguments: args } });
+        assert.equal(r.result?.isError, true, name);
+        assert.ok(r.result.content[0].text.includes(API_KEY_MESSAGE), `${name}: ${r.result.content[0].text}`);
+      }
+      assert.equal(apiCalls.length, before, 'the API is never called without a key');
+    } finally { s.close(); }
+  }
+  assert.match(API_KEY_MESSAGE, /100 credits a month/);
+  assert.match(API_KEY_MESSAGE, /JDL_API_KEY/);
+});
+
+test('stdio with the user key: calls reach the API on that key', async () => {
+  const s = await stdioSession({ JDL_API_KEY: 'jdl_stdio_user' });
+  try {
+    const r = await s.send(SEARCH);
+    assert.ok(!r.result?.isError, JSON.stringify(r));
+    assert.match(r.result.content[0].text, /^Found 1 jobs/);
+    assert.equal(lastApiKey(), 'jdl_stdio_user');
+  } finally { s.close(); }
 });
