@@ -157,7 +157,7 @@ async function startMcp(env) {
   throw new Error(`server (${JSON.stringify(env)}) did not start: ${lastErr}`);
 }
 
-let OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE, OPTNOFREEDEAD, LAZY, LAZYFREE;
+let OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE, OPTNOFREEDEAD, LAZY, LAZYFREE, LAZYDEAD;
 
 before(async () => {
   const introPort = await listen(introspectServer);
@@ -168,7 +168,7 @@ before(async () => {
     MCP_INTROSPECT_SECRET: SECRET,
   };
   const deadPort = await freePort();
-  [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE, OPTNOFREEDEAD, LAZY, LAZYFREE] = await Promise.all([
+  [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE, OPTNOFREEDEAD, LAZY, LAZYFREE, LAZYDEAD] = await Promise.all([
     startMcp({ ...common, AUTH_MODE: 'off' }),
     startMcp({ ...common, AUTH_MODE: 'test' }),
     startMcp({ ...common, AUTH_MODE: 'required' }),
@@ -183,6 +183,7 @@ before(async () => {
     startMcp({ ...common, AUTH_MODE: 'optional', FREE_CALLS: 'off', OAUTH_INTROSPECT_URL: `http://127.0.0.1:${deadPort}/oauth/introspect` }),
     startMcp({ ...common, AUTH_MODE: 'optional', FREE_CALLS: 'off', LAZY_AUTH: 'on' }),
     startMcp({ ...common, AUTH_MODE: 'optional', LAZY_AUTH: 'on' }),
+    startMcp({ ...common, AUTH_MODE: 'optional', FREE_CALLS: 'off', LAZY_AUTH: 'on', OAUTH_INTROSPECT_URL: `http://127.0.0.1:${deadPort}/oauth/introspect` }),
   ]);
 });
 
@@ -916,4 +917,36 @@ test('lazy: expired jdlat_ token -> 401 invalid_token (refresh), not the lazy ch
   const r = await rpc(LAZY.base, '/', SEARCH, bearer('jdlat_expired'));
   assert.equal(r.status, 401);
   assert.match(r.www ?? '', /error="invalid_token"/);
+});
+
+test('lazy + introspection down: a signed-in user is neither challenged nor told to sign in', async () => {
+  const r = await rpc(LAZYDEAD.base, '/', SEARCH, bearer('jdlat_root'));
+  assert.equal(r.status, 200);
+  assert.equal(r.www, null);
+  assert.ok(!toolText(r).includes(CLAUDE_CONNECT_URL));
+  const anon = await rpc(LAZYDEAD.base, '/', SEARCH);
+  assert.equal(anon.status, 401, 'anonymous callers are still challenged during the outage');
+});
+
+test('lazy: a signed-in initialize gets the normal instructions, not the lazy ones', async () => {
+  const r = await rpc(LAZY.base, '/', INIT, bearer('jdlat_root'));
+  assert.equal(r.status, 200);
+  assert.doesNotMatch(r.json?.result?.instructions ?? '', /first call asks the user to sign in/);
+});
+
+test('flag off: odd JSON content types are parsed and served like application/json', async () => {
+  const res = await fetch(`${OPT.base}/`, {
+    method: 'POST',
+    headers: { 'content-type': 'text/plain;application/json', accept: 'application/json, text/event-stream' },
+    body: JSON.stringify(SEARCH),
+  });
+  await res.text();
+  assert.equal(res.status, 200);
+  assert.equal(lastApiKey(), MCP_FREE_KEY);
+});
+
+test('lazy: /claude stays on its own gate (no lazy instructions, normal challenge)', async () => {
+  const r = await rpc(LAZY.base, '/claude', INIT);
+  assert.equal(r.status, 401);
+  assert.doesNotMatch(r.www ?? '', /error_description/);
 });
