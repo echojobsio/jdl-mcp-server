@@ -49,8 +49,32 @@ const defaultKey = process.env.JDL_API_KEY || MCP_FREE_KEY;
 // A Cloud Run env change; undo is removing it.
 const freeCalls = (process.env.FREE_CALLS ?? '').trim().toLowerCase() !== 'off';
 
+// LAZY_AUTH=on (with FREE_CALLS=off): an anonymous `tools/call` on `/` or `/mcp`
+// answers HTTP 401 + WWW-Authenticate instead of a tool error inside a 200, so
+// Claude shows its sign-in prompt ("Required when the server asks").
+// initialize, tools/list and notifications stay anonymous. Why: Anthropic's
+// directory team, 2026-12-16 -- since the 12-14 cutover nearly every anonymous
+// tool call came back as an error in a 200, which starts no sign-in.
+// https://claude.com/docs/connectors/building/lazy-authentication
+// Turn on only after the listing is switched to "Required when the server asks":
+// a listing that says "no sign-in" refuses a server that 401s. Undo: unset it.
+const lazyAuth = (process.env.LAZY_AUTH ?? '').trim().toLowerCase() === 'on';
+
+// Initialize instructions for anonymous sessions under LAZY_AUTH: the model
+// should just call the tool, so Claude's sign-in prompt appears.
+const LAZY_INSTRUCTIONS = ' Searches need a JobDataLake account. Call the tools directly: the first call asks the user to sign in.';
+
+// True if the JSON-RPC body (one message or a batch) calls a tool.
+export function callsTool(body: unknown): boolean {
+  const msgs = Array.isArray(body) ? body : [body];
+  return msgs.some((m) => !!m && typeof m === 'object' && (m as { method?: unknown }).method === 'tools/call');
+}
+
 const app = express();
-app.use(express.json());
+// Parse any content type the MCP SDK itself accepts as JSON (it checks
+// `includes('application/json')`), so an odd Content-Type can't slip a
+// tools/call past the LAZY_AUTH gate below.
+app.use(express.json({ type: (req) => String(req.headers['content-type'] ?? '').toLowerCase().includes('application/json') }));
 
 // Streamable HTTP requests currently being handled. Stateless, so this falls
 // back to zero between requests; a number that only climbs means a leak.
@@ -74,6 +98,7 @@ app.get('/health', (_req: Request, res: Response) => {
     status: 'ok',
     authMode,
     freeCalls,
+    lazyAuth,
     inFlight,
     authCacheEntries: authenticator.cache.size,
     heapUsedMb: Math.round(mem.heapUsed / 1024 / 1024),
@@ -154,7 +179,18 @@ const handleMcp = (path: string) => async (req: Request, res: Response) => {
   // Same rule as authenticateOptional: "Bearer" ignores case, the token prefix doesn't.
   const signedIn = typeof authz === 'string' && /^bearer\s+/i.test(authz)
     && authz.replace(/^bearer\s+/i, '').trim().startsWith('jdlat_');
-  const server = createServer(apiKey, { connectOnly: !freeCalls && apiKey === MCP_FREE_KEY && !signedIn, signedIn });
+  const connectOnly = !freeCalls && apiKey === MCP_FREE_KEY && !signedIn;
+  if (connectOnly && lazyAuth && optional.has(path) && callsTool(req.body)) {
+    // Same shape as Anthropic's lazy-auth example (error + description included).
+    res.set('WWW-Authenticate', `${authConfig.challenge(path, true)}, error_description="Authentication required for this tool"`);
+    rpcError(res, 401, -32001, `Sign in to JobDataLake to use this tool. ${KEY_HINT}`, id);
+    return;
+  }
+  const server = createServer(apiKey, {
+    connectOnly,
+    signedIn,
+    connectInstructions: lazyAuth && optional.has(path) ? LAZY_INSTRUCTIONS : undefined,
+  });
   const transport = new StreamableHTTPServerTransport({ sessionIdGenerator: undefined });
   inFlight++;
   res.on('close', () => {
