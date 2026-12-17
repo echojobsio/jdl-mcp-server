@@ -157,7 +157,7 @@ async function startMcp(env) {
   throw new Error(`server (${JSON.stringify(env)}) did not start: ${lastErr}`);
 }
 
-let OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE, OPTNOFREEDEAD;
+let OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE, OPTNOFREEDEAD, LAZY, LAZYFREE;
 
 before(async () => {
   const introPort = await listen(introspectServer);
@@ -168,7 +168,7 @@ before(async () => {
     MCP_INTROSPECT_SECRET: SECRET,
   };
   const deadPort = await freePort();
-  [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE, OPTNOFREEDEAD] = await Promise.all([
+  [OFF, TEST, REQ, NOSECRET, DEADINTRO, BADSECRET, OPT, OPTDEAD, OPTOWNER, OPTNOSECRET, OPTNOFREE, OPTNOFREEDEAD, LAZY, LAZYFREE] = await Promise.all([
     startMcp({ ...common, AUTH_MODE: 'off' }),
     startMcp({ ...common, AUTH_MODE: 'test' }),
     startMcp({ ...common, AUTH_MODE: 'required' }),
@@ -181,6 +181,8 @@ before(async () => {
     startMcp({ ...common, AUTH_MODE: 'optional', MCP_INTROSPECT_SECRET: '' }),
     startMcp({ ...common, AUTH_MODE: 'optional', FREE_CALLS: 'off' }),
     startMcp({ ...common, AUTH_MODE: 'optional', FREE_CALLS: 'off', OAUTH_INTROSPECT_URL: `http://127.0.0.1:${deadPort}/oauth/introspect` }),
+    startMcp({ ...common, AUTH_MODE: 'optional', FREE_CALLS: 'off', LAZY_AUTH: 'on' }),
+    startMcp({ ...common, AUTH_MODE: 'optional', LAZY_AUTH: 'on' }),
   ]);
 });
 
@@ -818,4 +820,100 @@ test('stdio with the user key: calls reach the API on that key', async () => {
     assert.match(r.result.content[0].text, /^Found 1 jobs/);
     assert.equal(lastApiKey(), 'jdl_stdio_user');
   } finally { s.close(); }
+});
+
+// --- LAZY_AUTH=on: anonymous tool calls ask for sign-in with a real 401 --------
+
+test('lazy: anonymous tools/call at / and /mcp -> 401 + challenge, never reaches the API', async () => {
+  for (const path of ['/', '/mcp']) {
+    const before = apiCalls.length;
+    const r = await rpc(LAZY.base, path, SEARCH);
+    assert.equal(r.status, 401, path);
+    assert.equal(r.www, `Bearer resource_metadata="https://mcp.jobdatalake.com/.well-known/oauth-protected-resource${path === '/' ? '' : path}", scope="jobs:read", error="invalid_token", error_description="Authentication required for this tool"`, path);
+    assert.equal(r.json?.id, 3, path);
+    assert.equal(apiCalls.length, before, path);
+  }
+  const h = await (await fetch(`${LAZY.base}/health`)).json();
+  assert.equal(h.lazyAuth, true);
+});
+
+test('lazy: initialize, tools/list and notifications stay anonymous 200/202', async () => {
+  for (const path of ['/', '/mcp']) {
+    for (const p of [INIT, LIST]) {
+      const r = await rpc(LAZY.base, path, p);
+      assert.equal(r.status, 200, `${path} ${p.method}`);
+      assert.equal(r.www, null, `${path} ${p.method}`);
+    }
+    const n = await rpc(LAZY.base, path, { jsonrpc: '2.0', method: 'notifications/initialized' });
+    assert.equal(n.status, 202, path);
+  }
+});
+
+test('lazy: a batch containing a tools/call is challenged', async () => {
+  const r = await rpc(LAZY.base, '/', [LIST, SEARCH]);
+  assert.equal(r.status, 401);
+  assert.ok(r.www?.startsWith('Bearer resource_metadata='));
+});
+
+test('lazy: a valid token or user key still searches on that user key', async () => {
+  const t = await rpc(LAZY.base, '/', SEARCH, bearer('jdlat_root'));
+  assert.equal(t.status, 200);
+  assert.equal(lastApiKey(), 'jdl_user_root');
+  const k = await rpc(LAZY.base, '/', SEARCH, { 'x-api-key': 'jdl_own_key' });
+  assert.equal(k.status, 200);
+  assert.equal(lastApiKey(), 'jdl_own_key');
+});
+
+test('lazy: junk headers and the public free key are challenged too', async () => {
+  for (const h of [bearer('garbage'), { 'x-api-key': MCP_FREE_KEY }, { 'x-api-key': 'not-a-key' }]) {
+    const r = await rpc(LAZY.base, '/', SEARCH, h);
+    assert.equal(r.status, 401, JSON.stringify(Object.keys(h)));
+  }
+});
+
+test('lazy: has no effect while free calls are on; /claude unchanged', async () => {
+  const r = await rpc(LAZYFREE.base, '/', SEARCH);
+  assert.equal(r.status, 200);
+  assert.equal(lastApiKey(), MCP_FREE_KEY);
+  const c = await rpc(LAZY.base, '/claude', SEARCH);
+  assert.equal(c.status, 401);
+});
+
+test('lazy off (default): FREE_CALLS=off keeps the 200 connect message', async () => {
+  const r = await rpc(OPTNOFREE.base, '/', SEARCH);
+  assert.equal(r.status, 200);
+  assert.equal(r.www, null);
+});
+
+test('lazy: anonymous initialize tells the model to call tools (sign-in comes on the call)', async () => {
+  const r = await rpc(LAZY.base, '/', INIT);
+  const ins = r.json?.result?.instructions ?? '';
+  assert.match(ins, /first call asks the user to sign in/);
+  assert.doesNotMatch(ins, /each tool explains/);
+});
+
+test('lazy: odd JSON content types are parsed and challenged too', async () => {
+  for (const ct of ['application/json-rpc; charset=utf-8', 'text/plain;application/json', 'Application/JSON']) {
+    const res = await fetch(`${LAZY.base}/`, {
+      method: 'POST',
+      headers: { 'content-type': ct, accept: 'application/json, text/event-stream' },
+      body: JSON.stringify(SEARCH),
+    });
+    await res.text();
+    assert.notEqual(res.status, 200, ct);
+    if (ct !== 'application/json-rpc; charset=utf-8') assert.equal(res.status, 401, ct);
+  }
+});
+
+test('lazy: path case and trailing slash cannot skip the gate', async () => {
+  for (const path of ['/MCP', '/mcp/']) {
+    const r = await rpc(LAZY.base, path, SEARCH);
+    assert.equal(r.status, 401, path);
+  }
+});
+
+test('lazy: expired jdlat_ token -> 401 invalid_token (refresh), not the lazy challenge path', async () => {
+  const r = await rpc(LAZY.base, '/', SEARCH, bearer('jdlat_expired'));
+  assert.equal(r.status, 401);
+  assert.match(r.www ?? '', /error="invalid_token"/);
 });
